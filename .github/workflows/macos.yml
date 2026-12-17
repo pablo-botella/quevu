@@ -34,12 +34,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { module: quevu-webview, ref: alpha }
-          - { module: quevu-dlg, ref: alpha }
-          - { module: quevu-examples, ref: alpha }
+          - { module: quevu-webview, ref: main }
+          - { module: quevu-dlg, ref: main }
+          - { module: quevu-examples, ref: main }
           - { module: quevu-sql, ref: main }
     steps:
-      # Side by side, as the replace lines of go.mod expect them.
       - uses: actions/checkout@v4
         with:
           path: quevu
@@ -48,21 +47,12 @@ jobs:
           repository: ${{ github.repository_owner }}/${{ matrix.module }}
           ref: ${{ matrix.ref }}
           path: ${{ matrix.module }}
-      - uses: actions/checkout@v4
-        if: matrix.module == 'quevu-examples'
-        with:
-          repository: ${{ github.repository_owner }}/quevu-sql
-          path: quevu-sql
-      - uses: actions/checkout@v4
-        if: matrix.module == 'quevu-examples'
-        with:
-          repository: ${{ github.repository_owner }}/quevu-wire
-          ref: alpha
-          path: quevu-wire
       - uses: actions/setup-go@v5
         with:
           go-version: stable
           cache: false
+      # A workspace makes the module use this quevu and not the published one.
+      - run: go work init ./quevu ./${{ matrix.module }}
       - name: build
         working-directory: ${{ matrix.module }}
         run: |

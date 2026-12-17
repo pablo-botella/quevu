@@ -1152,8 +1152,8 @@ anything itself, and it does not decide how much is searched: the budget
 is a ceiling, and the stored-data provider behind the source may allow
 less, or nothing.
 
-quevu has no dialogs. An application that needs one serves a page and
-opens it from a menu entry or a verb.
+This package has no dialogs. An application that has to ask for something
+uses `quevu-dlg`, or shows a page of its own in a tab with `quevu-webview`.
 
 ### Rules and gotchas of the window
 

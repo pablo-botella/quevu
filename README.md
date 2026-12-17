@@ -60,6 +60,8 @@ module of its own, taken only by who needs it:
 | Module | What it is |
 |---|---|
 | `quevu` | Starts and stops the pieces of a program in order, gives each one a log of its own, and shows it all in a window. Its packages: `quevu/qkernel`: contracts, the hub (`qkernel.QHub`), the router of the standard logger (`qkernel.LogRouter`) and lifecycle coordination; `quevu/qpanel`, the screen of a log; `quevu/qtxt`, a log in a text file and its stored-data provider; and `quevu/qui`, the window, built into the executable (this module) |
+| `quevu-webview` | Shows a page of the web in a tab of the window. The program can serve it itself, with no port. |
+| `quevu-dlg` | Asks the user for a few things in the window: forms, and the file and folder pickers of the system (Windows only for now). |
 | `quevu-sql` | Keeps a log in a SQL database (SQLite, MySQL) and reads it back. |
 | `quevu-syslog` | Writes a log to the system log, or reads the system log into one (Windows only for now). |
 | `quevu-pipe` | Puts what another program prints into a log. |
@@ -1207,8 +1209,8 @@ anything itself, and it does not decide how much is searched: the budget
 is a ceiling, and the stored-data provider behind the source may allow
 less, or nothing.
 
-quevu has no dialogs. An application that needs one serves a page and
-opens it from a menu entry or a verb.
+This package has no dialogs. An application that has to ask for something
+uses `quevu-dlg`, or shows a page of its own in a tab with `quevu-webview`.
 
 ### Rules and gotchas of the window
 
