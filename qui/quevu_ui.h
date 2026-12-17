@@ -46,7 +46,7 @@ extern "C" {
 #endif
 
 /* Version of this interface, as returned by quevu_ui_abi. */
-#define QUEVU_UI_ABI 7u
+#define QUEVU_UI_ABI 8u
 
 /* Operations of a feed: what a console asks for and what it is given. */
 #define QUEVU_OP_LIVE   1u /* new chunks, while the console follows      */
@@ -139,6 +139,8 @@ extern "C" {
 #define QUEVU_EV_HOST_END       12u /* id: host tab; op 1: its guest could not be  */
                                     /* created, and n says why                     */
 #define QUEVU_EV_CALL_END       13u /* id: call; op 1: it ran; 0: it never will    */
+#define QUEVU_EV_GUEST          14u /* id: host tab; op, and data with its n       */
+                                    /* bytes: what its guest sent                  */
 
 /* A chunk of output: one line of a console. */
 typedef struct quevu_ui_chunk {
@@ -162,6 +164,8 @@ typedef struct quevu_ui_event {
     uint32_t op;   /* QUEVU_OP_* of a console request; verb pressed */
     uint32_t n;    /* how many chunks, for a console request        */
     uint64_t seq;  /* from which position, for a console request    */
+    void    *data; /* null, or bytes that are the reader's to free, */
+                   /* with quevu_ui_event_free                      */
 } quevu_ui_event;
 
 /* The version of the interface the library implements. */
@@ -399,6 +403,9 @@ void quevu_ui_show(uint32_t visible);
  * -1 once the event loop has ended and nothing is left to read.
  */
 int32_t quevu_ui_next_event(quevu_ui_event *ev, int32_t timeout_ms);
+
+/* Frees the data of an event. Only QUEVU_EV_GUEST brings any. */
+void quevu_ui_event_free(quevu_ui_event *ev);
 
 #ifdef __cplusplus
 }

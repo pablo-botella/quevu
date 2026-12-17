@@ -193,6 +193,7 @@ typedef struct controls {
 
 /* What a host tab holds: somebody else's code, and what it was told. */
 typedef struct host {
+    uint32_t    id; /* of its tab */
     quevu_guest g;
     quevu_site  site;
     GtkWidget  *notebook;
@@ -1009,6 +1010,13 @@ static void guest_leaves(void *p, int32_t backward)
     G(gtk_widget_grab_focus)(g->notebook);
 }
 
+/* What a guest has to say to its side of the program. */
+static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
+{
+    const host *g = p;
+    qv_emit_guest(g->id, op, data, len);
+}
+
 static void add_job(app *a, uint32_t id, uint32_t tab_id, quevu_call fn, void *ctx)
 {
     job *j = qv_alloc(sizeof *j), **last = &a->jobs;
@@ -1052,6 +1060,7 @@ static void add_host(app *a, uint32_t id, char *title, int32_t weight, const que
     host *g = qv_alloc(sizeof *g);
 
     memset(&t, 0, sizeof t);
+    g->id = id;
     g->g = *guest;
     g->notebook = a->notebook;
     t.id = id;
@@ -1113,6 +1122,7 @@ static void run_job(app *a)
             g->site.window = a->window;
             g->site.host = g;
             g->site.leave = guest_leaves;
+            g->site.emit = guest_emits;
             g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
             g->failed = g->code != 0;
             g->alive = !g->failed;

@@ -18,7 +18,10 @@ package qui
 */
 import "C"
 
-import "unsafe"
+import (
+	"bytes"
+	"unsafe"
+)
 
 // The door: every function of quevu_ui.h, with Go values in place of C
 // ones. The rest of the package calls these and nothing else of C.
@@ -148,7 +151,15 @@ func uiShow(visible uint32) { C.quevu_ui_show(C.uint32_t(visible)) }
 func uiNextEvent(timeoutMs int32) (uiEvent, int32) {
 	var ev C.quevu_ui_event
 	code := int32(C.quevu_ui_next_event(&ev, C.int32_t(timeoutMs)))
-	return uiEvent{kind: uint32(ev.kind), id: uint32(ev.id), op: uint32(ev.op), n: uint32(ev.n), seq: uint64(ev.seq)}, code
+	if code != 1 {
+		return uiEvent{}, code
+	}
+	out := uiEvent{kind: uint32(ev.kind), id: uint32(ev.id), op: uint32(ev.op), n: uint32(ev.n), seq: uint64(ev.seq)}
+	if ev.data != nil {
+		out.data = bytes.Clone(unsafe.Slice((*byte)(ev.data), int(ev.n)))
+		C.quevu_ui_event_free(&ev)
+	}
+	return out, code
 }
 
 func uiFindText(tab uint32) string {

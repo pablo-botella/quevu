@@ -35,6 +35,17 @@ type HostTab struct {
 	done chan struct{}
 	end  sync.Once
 	err  error // written before done is closed
+
+	mu    sync.Mutex
+	sent  []GuestEvent  // what the guest sent and nobody has read yet
+	fresh chan struct{} // holds one when sent may have something new
+}
+
+// GuestEvent is something a guest sent with the emit of its site. What Op
+// and Data mean is between the two ends of the component.
+type GuestEvent struct {
+	Op   uint32
+	Data []byte // a copy; nil if there were no bytes
 }
 
 // OpenHost opens a tab and lends it to a guest. It is the way in for
@@ -50,7 +61,7 @@ func (w *Window) OpenHost(name string, guest unsafe.Pointer, opts ...TabOption) 
 	for _, o := range opts {
 		o(&cfg)
 	}
-	t := &HostTab{w: w, done: make(chan struct{})}
+	t := &HostTab{w: w, done: make(chan struct{}), fresh: make(chan struct{}, 1)}
 	// The lock is held while the tab is opened so that its end cannot be
 	// read before the tab is known.
 	w.mu.Lock()
@@ -85,6 +96,47 @@ func (t *HostTab) Close() { uiTabRemove(t.id) }
 //
 // A tab opened on a window whose Run is never called is never over.
 func (t *HostTab) Done() <-chan struct{} { return t.done }
+
+// Next waits for the next thing the guest sends and returns it, in the
+// order it was sent. It returns false when the tab is over and everything
+// the guest sent has been read, so a component needs only a loop:
+//
+//	for ev, ok := tab.Next(); ok; ev, ok = tab.Next() {
+//		...
+//	}
+//
+// Nothing is dropped and nobody is kept waiting: what is not read stays in
+// memory, and the window and the other tabs go on. It is meant for one
+// goroutine.
+func (t *HostTab) Next() (GuestEvent, bool) {
+	for {
+		// Done is looked at first: what was sent is here before it.
+		over := false
+		select {
+		case <-t.done:
+			over = true
+		default:
+		}
+		t.mu.Lock()
+		if len(t.sent) > 0 {
+			ev := t.sent[0]
+			t.sent[0] = GuestEvent{}
+			if t.sent = t.sent[1:]; len(t.sent) == 0 {
+				t.sent = nil
+			}
+			t.mu.Unlock()
+			return ev, true
+		}
+		t.mu.Unlock()
+		if over {
+			return GuestEvent{}, false
+		}
+		select {
+		case <-t.fresh:
+		case <-t.done:
+		}
+	}
+}
 
 // Err says how the tab ended: nil if it was closed, or went with its
 // window. Before Done is closed it is nil.
@@ -171,6 +223,24 @@ func (w *Window) call(tab uint32, fn, ctx unsafe.Pointer) error {
 // Done is closed when Run is about to return, also if the window could
 // not be opened. Nothing runs on the window from then on.
 func (w *Window) Done() <-chan struct{} { return w.over }
+
+// guestSent hears from the window what a guest sent. It never waits: it
+// runs where the events of the whole window are read.
+func (w *Window) guestSent(ev uiEvent) {
+	w.mu.Lock()
+	t := w.hosts[ev.id]
+	w.mu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.sent = append(t.sent, GuestEvent{Op: ev.op, Data: ev.data})
+	t.mu.Unlock()
+	select {
+	case t.fresh <- struct{}{}:
+	default:
+	}
+}
 
 // hostEnded hears from the window that a host tab is over.
 func (w *Window) hostEnded(ev uiEvent) {

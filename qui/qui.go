@@ -119,6 +119,7 @@ const (
 	evTabVerb        = 11
 	evHostEnd        = 12
 	evCallEnd        = 13
+	evGuest          = 14
 )
 
 // uiVerb is a verb on its way to the window.
@@ -142,6 +143,7 @@ type uiEvent struct {
 	op   uint32
 	n    uint32
 	seq  uint64
+	data []byte
 }
 
 // ErrNoWindow is what Run returns when this program has no window: it

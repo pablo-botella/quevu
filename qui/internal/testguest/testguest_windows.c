@@ -35,6 +35,10 @@ static int32_t create(void *ctx, const quevu_site *site)
 
     here(g);
     g->seen.creates++;
+    if (site->size < sizeof *site || !site->emit)
+        return -101;
+    g->site = *site;
+    site->emit(site->host, TG_CREATED, "created", 7);
     if (g->loop)
         loop(g);
     if (g->code)
@@ -102,6 +106,7 @@ static void destroy(void *ctx)
     here(g);
     g->seen.destroys++;
     DestroyWindow(g->box);
+    g->site.emit(g->site.host, TG_DESTROYED, NULL, 0);
 }
 
 static void call_nothing(void *ctx, void *window)
@@ -109,6 +114,16 @@ static void call_nothing(void *ctx, void *window)
     tg_guest *g = ctx;
     if (IsWindow(window))
         g->seen.calls++;
+}
+
+static void call_burst(void *ctx, void *window)
+{
+    tg_guest *g = ctx;
+    uint32_t  i;
+    (void)window;
+    for (i = 0; i < TG_BURST; i++)
+        g->site.emit(g->site.host, TG_NUMBER, &i, sizeof i);
+    g->seen.calls++;
 }
 
 static void call_loop(void *ctx, void *window)
@@ -171,6 +186,11 @@ void tg_free(tg_guest *g)
 void *tg_nothing_fn(void)
 {
     return (void *)call_nothing;
+}
+
+void *tg_burst_fn(void)
+{
+    return (void *)call_burst;
 }
 
 void *tg_loop_fn(void)

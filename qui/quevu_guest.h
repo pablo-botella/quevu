@@ -78,6 +78,16 @@ typedef struct quevu_site {
      * keys do not go through the window needs it.
      */
     void (*leave)(void *host, int32_t backward);
+    /*
+     * Sends something to the program: op and the bytes mean what the two
+     * ends of the guest agree on. The bytes are copied and it returns at
+     * once. What is sent arrives in order, and all of it before the
+     * program hears that the tab is over. Only on the thread of the
+     * window, from create, also one that fails, until destroy returns. A
+     * window older than this field gives a site whose size does not reach
+     * it.
+     */
+    void (*emit)(void *host, uint32_t op, const void *data, uint32_t len);
 } quevu_site;
 
 /* A guest. The window copies it; ctx goes back as it came. */

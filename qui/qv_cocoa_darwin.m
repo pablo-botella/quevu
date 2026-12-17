@@ -1144,6 +1144,7 @@ typedef struct controls {
 
 /* What a host tab holds: somebody else's code, and what it was told. */
 typedef struct host {
+    uint32_t    id; /* of its tab */
     quevu_guest g;
     quevu_site  site;
     int         alive; /* created, and not destroyed yet */
@@ -1392,6 +1393,13 @@ static void guest_leaves(void *p, int32_t backward)
         [a->window makeFirstResponder:nil];
 }
 
+/* What a guest has to say to its side of the program. */
+static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
+{
+    const host *g = p;
+    qv_emit_guest(g->id, op, data, len);
+}
+
 - (void)addJob:(uint32_t)id tab:(uint32_t)tab_id fn:(quevu_call)fn ctx:(void *)ctx
 {
     job *j = qv_alloc(sizeof *j), **last = &jobs;
@@ -1441,6 +1449,7 @@ static void guest_leaves(void *p, int32_t backward)
             g->site.window = window;
             g->site.host = g;
             g->site.leave = guest_leaves;
+            g->site.emit = guest_emits;
             g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
             g->failed = g->code != 0;
             g->alive = !g->failed;
@@ -2149,6 +2158,7 @@ static int64_t picked(NSTextField *box)
     t.title = [title retain];
     t.weight = weight;
     t.guest = qv_alloc(sizeof *t.guest);
+    t.guest->id = id;
     t.guest->g = *guest;
     t.page = [[QVPage alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
     t.page->tab = id;

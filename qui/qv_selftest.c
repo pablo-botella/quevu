@@ -615,6 +615,18 @@ static void test_lanes(void)
     CHECK(qv_next_event(&ev, 10) == 0);
     qv_emit(QUEVU_EV_CONTROL_VERB, 7, 3, 0, 0);
     CHECK(qv_next_event(&ev, 0) == 1 && ev.kind == QUEVU_EV_CONTROL_VERB && ev.id == 7 && ev.op == 3);
+    CHECK(ev.data == NULL);
+    /* What a guest sends is copied, empty or not. */
+    {
+        char word[] = "word";
+        qv_emit_guest(9, 5, word, 4);
+        word[0] = 'x';
+        qv_emit_guest(9, 6, NULL, 4);
+    }
+    CHECK(qv_next_event(&ev, 0) == 1 && ev.kind == QUEVU_EV_GUEST && ev.id == 9 && ev.op == 5 && ev.n == 4);
+    CHECK(ev.data && memcmp(ev.data, "word", 4) == 0);
+    quevu_ui_event_free(&ev);
+    CHECK(qv_next_event(&ev, 0) == 1 && ev.op == 6 && ev.n == 0 && !ev.data);
     qv_emit(QUEVU_EV_MENU, 3, 0, 0, 0);
     qv_detach();
     CHECK(qv_next_event(&ev, -1) == 1 && ev.kind == QUEVU_EV_MENU && ev.id == 3);

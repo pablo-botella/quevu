@@ -990,6 +990,9 @@ err := tab.Err() // nil, or why it could not be created
 err := w.Call(fn, ctx)   // runs a C function on the thread of the window, and waits
 err := tab.Call(fn, ctx) // the same, only while the guest of the tab is there
 <-w.Done()               // the window is over, or could not be opened
+
+for ev, ok := tab.Next(); ok; ev, ok = tab.Next() { // what the guest sends: ev.Op, ev.Data
+}                                                  // false: the tab is over and all is read
 ```
 
 What the two say to each other is in `quevu_guest.h`, which a component
@@ -1005,6 +1008,11 @@ is given. The rules that matter:
   does, wait for it to return.
 - `Call` and the functions of a guest do not mix: calling `Call` from the
   thread of the window waits forever.
+- A guest speaks to its side of the program with the `emit` of its site:
+  a number and some bytes, which are copied. `Next` gives them in order,
+  up to the last word said from `destroy`. It is one way: there is no
+  answer. What nobody reads stays in memory and holds nobody up, so a
+  component that uses `emit` has to read.
 - On Windows COM is started on that thread, single-threaded, before the
   first guest or call. A program that uses neither does not pay for it.
 

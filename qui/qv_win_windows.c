@@ -104,6 +104,7 @@ typedef struct controls {
 
 /* What a host tab holds: somebody else's code, and what it was told. */
 typedef struct host {
+    uint32_t    id; /* of its tab */
     quevu_guest g;
     quevu_site  site;
     HWND        tabs_ctl;
@@ -764,6 +765,13 @@ static void guest_leaves(void *p, int32_t backward)
     SetFocus(g->tabs_ctl);
 }
 
+/* What a guest has to say to its side of the program. */
+static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
+{
+    const host *g = p;
+    qv_emit_guest(g->id, op, data, len);
+}
+
 static void add_job(app *a, uint32_t id, uint32_t tab, quevu_call fn, void *ctx)
 {
     job *j = qv_alloc(sizeof *j), **last = &a->jobs;
@@ -781,6 +789,7 @@ static void add_host(app *a, uint32_t id, WCHAR *title, int32_t weight, const qu
     tab   t = {0};
     host *g = qv_alloc(sizeof *g);
 
+    g->id = id;
     g->g = *guest;
     g->tabs_ctl = a->tabs_ctl;
     t.id = id;
@@ -817,6 +826,7 @@ static void site_of(const app *a, host *g, HWND page)
     g->site.font = a->font_ui;
     g->site.host = g;
     g->site.leave = guest_leaves;
+    g->site.emit = guest_emits;
 }
 
 static void tab_remove(app *a, uint32_t id);

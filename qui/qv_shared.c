@@ -146,7 +146,7 @@ void qv_detach(void)
     qv_port_event_wake();
 }
 
-void qv_emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n, uint64_t seq)
+static void emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n, uint64_t seq, void *data)
 {
     ev_node *e = qv_alloc(sizeof *e);
     e->ev.kind = kind;
@@ -154,6 +154,7 @@ void qv_emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n, uint64_t seq)
     e->ev.op = op;
     e->ev.n = n;
     e->ev.seq = seq;
+    e->ev.data = data;
     qv_port_lock(QV_LOCK_EV);
     if (ev_tail)
         ev_tail->next = e;
@@ -162,6 +163,23 @@ void qv_emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n, uint64_t seq)
     ev_tail = e;
     qv_port_unlock(QV_LOCK_EV);
     qv_port_event_wake();
+}
+
+void qv_emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n, uint64_t seq)
+{
+    emit(kind, id, op, n, seq, NULL);
+}
+
+void qv_emit_guest(uint32_t tab, uint32_t op, const void *data, uint32_t len)
+{
+    void *copy = NULL;
+    if (!data)
+        len = 0;
+    if (len) {
+        copy = qv_alloc(len);
+        memcpy(copy, data, len);
+    }
+    emit(QUEVU_EV_GUEST, tab, op, len, 0, copy);
 }
 
 int qv_next_event(quevu_ui_event *ev, int32_t timeout_ms)
@@ -178,6 +196,8 @@ int qv_next_event(quevu_ui_event *ev, int32_t timeout_ms)
                 ev_tail = NULL;
             if (ev)
                 *ev = e->ev;
+            else
+                free(e->ev.data);
             free(e);
             result = 1;
             break;
@@ -568,4 +588,10 @@ void quevu_ui_show(uint32_t visible)
 int32_t quevu_ui_next_event(quevu_ui_event *ev, int32_t timeout_ms)
 {
     return qv_next_event(ev, timeout_ms);
+}
+
+void quevu_ui_event_free(quevu_ui_event *ev)
+{
+    free(ev->data);
+    ev->data = NULL;
 }

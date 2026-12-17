@@ -3,6 +3,7 @@
 package qui
 
 import (
+	"encoding/binary"
 	"errors"
 	"runtime"
 	"testing"
@@ -221,6 +222,92 @@ func TestAHostTabLendsItsPlace(t *testing.T) {
 		t.Fatal("a tab opened after the window is not over")
 	}
 	late.Free()
+}
+
+// What a guest sends arrives whole, in order and before the end of its tab,
+// however late it is read, and nobody else waits for it.
+func TestAGuestSpeaksToItsProgram(t *testing.T) {
+	const title = "qui host emit test"
+	w := NewWindow(title)
+	w.SetStats(0, nil)
+	table := w.OpenControls("Table", Weight(100))
+	top, end := start(t, w, title)
+
+	// Read as it comes.
+	g := testguest.New(0, false)
+	tab := w.OpenHost("Guest", g.Table())
+	if ev, ok := tab.Next(); !ok || ev.Op != testguest.Created || string(ev.Data) != "created" {
+		t.Fatalf("the first word of the guest: %v, %v", ev, ok)
+	}
+
+	// Nobody reads, and the window goes on.
+	if err := tab.Call(testguest.Burst(), g.Ctx()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tab.Call(testguest.Nothing(), g.Ctx()); err != nil {
+		t.Fatal(err)
+	}
+	table.Rename("Still here")
+	waitTabs(t, top, "Still here", "Guest")
+	tab.Close()
+	waitDone(t, "the tab", tab.Done())
+
+	// All of it is there after the end, and then no more.
+	for i := range uint32(testguest.Numbers) {
+		ev, ok := tab.Next()
+		if !ok || ev.Op != testguest.Number || len(ev.Data) != 4 || binary.NativeEndian.Uint32(ev.Data) != i {
+			t.Fatalf("number %d: %v, %v", i, ev, ok)
+		}
+	}
+	if ev, ok := tab.Next(); !ok || ev.Op != testguest.Destroyed || ev.Data != nil {
+		t.Fatalf("the last word of the guest: %v, %v", ev, ok)
+	}
+	for range 2 {
+		if ev, ok := tab.Next(); ok {
+			t.Fatalf("after the last word: %v", ev)
+		}
+	}
+	g.Free()
+
+	// A guest that fails may say something first.
+	bad := testguest.New(-7, false)
+	failed := w.OpenHost("Bad", bad.Table())
+	if ev, ok := failed.Next(); !ok || ev.Op != testguest.Created {
+		t.Fatalf("the guest that failed: %v, %v", ev, ok)
+	}
+	if ev, ok := failed.Next(); ok || failed.Err() == nil {
+		t.Fatalf("the guest that failed: %v, %v", ev, failed.Err())
+	}
+	bad.Free()
+
+	// Whoever waits is let go when the window ends.
+	last := testguest.New(0, false)
+	tab = w.OpenHost("Last", last.Table())
+	heard := make(chan int, 1)
+	go func() {
+		n := 0
+		for _, ok := tab.Next(); ok; _, ok = tab.Next() {
+			n++
+		}
+		heard <- n
+	}()
+	until(t, "the last guest", func() bool { return last.Seen().Width > 0 })
+	w.Quit()
+	end()
+	select {
+	case n := <-heard:
+		if n != 2 {
+			t.Fatalf("the last guest was heard %d times, want 2", n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting for a guest that is gone")
+	}
+
+	// A tab that never was has nothing to say.
+	if _, ok := w.OpenHost("Late", last.Table()).Next(); ok {
+		t.Fatal("a tab opened after the window said something")
+	}
+	last.Free()
 }
 
 // While something runs a message loop on top of the window, the window

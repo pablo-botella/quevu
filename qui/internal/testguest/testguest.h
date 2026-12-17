@@ -6,6 +6,12 @@
 
 #include "../../quevu_guest.h"
 
+/* What it sends to its side of the program. */
+#define TG_CREATED   1u /* "created", from create       */
+#define TG_DESTROYED 2u /* no bytes, from destroy       */
+#define TG_NUMBER    3u /* a uint32_t: 0, 1, 2...       */
+#define TG_BURST     5000u
+
 typedef struct tg_seen {
     LONG creates, destroys, shows, focuses, styles, keys;
     LONG visible, w, h, last_focus, last_key;
@@ -18,6 +24,7 @@ typedef struct tg_guest {
     int32_t     code; /* what create returns                 */
     int         loop; /* create runs a message loop          */
     HWND        box;
+    quevu_site  site;
     DWORD       thread;
     volatile LONG released, take_keys;
     tg_seen     seen;
@@ -32,5 +39,6 @@ HWND         tg_focused(tg_guest *g);
 void         tg_free(tg_guest *g);
 void        *tg_nothing_fn(void);
 void        *tg_loop_fn(void);
+void        *tg_burst_fn(void);
 
 #endif

@@ -40,6 +40,18 @@ func (g *Guest) Ctx() unsafe.Pointer { return unsafe.Pointer(g.c) }
 func Nothing() unsafe.Pointer { return C.tg_nothing_fn() }
 func Loop() unsafe.Pointer    { return C.tg_loop_fn() }
 
+// Burst is a call that makes the guest send Numbers events at once, with
+// op Number and the bytes of 0, 1, 2...
+func Burst() unsafe.Pointer { return C.tg_burst_fn() }
+
+// What a guest sends: Created from its creation, Destroyed from its end.
+const (
+	Created   = C.TG_CREATED
+	Destroyed = C.TG_DESTROYED
+	Number    = C.TG_NUMBER
+	Numbers   = C.TG_BURST
+)
+
 // Release ends the message loop that is running, or the next one.
 func (g *Guest) Release() { C.tg_release(g.c) }
 

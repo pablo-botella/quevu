@@ -206,6 +206,8 @@ void     qv_attach(void *window); /* window side: the loop is up          */
 void     qv_detach(void);     /* window side: the loop is over            */
 void     qv_emit(uint32_t kind, uint32_t id, uint32_t op, uint32_t n,
                  uint64_t seq);
+/* What a guest sends: the same lane, with a copy of its bytes. */
+void     qv_emit_guest(uint32_t tab, uint32_t op, const void *data, uint32_t len);
 int      qv_next_event(quevu_ui_event *ev, int32_t timeout_ms);
 
 /*

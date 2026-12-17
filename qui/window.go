@@ -299,6 +299,8 @@ func (w *Window) events() {
 			if fn != nil {
 				go fn()
 			}
+		case evGuest:
+			w.guestSent(ev)
 		case evHostEnd:
 			w.hostEnded(ev)
 		case evCallEnd:
