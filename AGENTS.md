@@ -891,9 +891,10 @@ of the desktop it is on. What it does is the same, but for this:
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone.
-- **Tabs lent to a component, and `Call`, have not been tried on
-  macOS.** They are written, but nobody has built or run them there yet.
-  On Linux the tabs have been run with a component; `Call` has not.
+- **Tabs lent to a component** have been run on the three systems, on
+  macOS only by the automated run of `quevu-webview`. `Call` and what a
+  guest sends with `emit` have been run on Windows and Linux; on macOS
+  they are only built.
 - **On macOS the menus are on the bar across the top of the screen**,
   after the menu the system names after the program. That bar holds only
   menus: an entry put straight on the bar opens a menu with that one
