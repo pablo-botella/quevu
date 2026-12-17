@@ -80,6 +80,24 @@ public final class Screen extends Activity {
         super.onStop();
     }
 
+    /** A window with the keyboard is in sight, whatever was asked before. */
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has)
+            inSight = true;
+    }
+
+    /**
+     * Sends the program to the back. It is out of sight from then on, not
+     * once the system has finished moving it: what it asks for afterwards
+     * would open behind.
+     */
+    void away() {
+        if (moveTaskToBack(true))
+            inSight = false;
+    }
+
     @Override
     protected void onDestroy() {
         console.gone();
@@ -112,7 +130,7 @@ public final class Screen extends Activity {
         if (!Core.tabs.isEmpty() && Core.front != Core.tabs.get(0).id)
             Core.tabSelect(Core.tabs.get(0).id);
         else if (!Core.back())
-            moveTaskToBack(true);
+            away();
     }
 
     @Override

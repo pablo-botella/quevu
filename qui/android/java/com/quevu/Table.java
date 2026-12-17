@@ -125,6 +125,13 @@ final class Table {
                 if (!v.labels[i].contentEquals(b.getText()))
                     b.setText(v.labels[i]); // the box of a checkable one comes in it
                 boolean on = (v.marks[i * 2 + 1] & Core.VERB_DISABLED) == 0;
+                // The keyboard on a button that goes off moves on to the next
+                // one, as Tab would: Android would take it to the top.
+                if (!on && b.isFocused()) {
+                    View next = b.focusSearch(View.FOCUS_FORWARD);
+                    if (next != null)
+                        next.requestFocus();
+                }
                 b.setEnabled(on);
                 b.setAlpha(on ? 1 : 0.6f); // not every theme dims it
             }

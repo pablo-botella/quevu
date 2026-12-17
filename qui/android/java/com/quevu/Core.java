@@ -101,6 +101,10 @@ final class Core {
         // with the line, and how far up it is. Each new screen begins here.
         long at;
         int offset;
+        // Whether its last line is wholly in sight, and how many lines the
+        // model was told it has.
+        boolean end;
+        int rows;
         // A table of controls; null in a console.
         ArrayList<Control> controls;
         Verbs verbs = Verbs.NONE;
@@ -261,7 +265,7 @@ final class Core {
         // Away it goes; coming back is for the user to decide: Android
         // lets no program bring itself to the front.
         if (!visible && screen != null)
-            screen.moveTaskToBack(true);
+            screen.away();
     }
 
     private static Tab tabAdd(int id, String name, int weight) {
@@ -508,6 +512,7 @@ final class Core {
         if ((news & NEWS_PLACE) != 0) {
             t.at = origin(id) + top(id);
             t.offset = 0;
+            t.end = top(id) + t.rows >= count(id);
         }
         if (id == front) {
             if (screen != null)

@@ -363,9 +363,18 @@ final class Console {
     }
 
     private void showPlace() {
+        showPlace(false);
+    }
+
+    /*
+     * A list made smaller keeps its last line in sight if it had it: the
+     * strip under it grows with what it says, and a keyboard comes. Only
+     * then: a held view does not move for new lines.
+     */
+    private void showPlace(boolean resized) {
         if (lines.count == 0)
             return;
-        if (Core.status(tab.id) == Core.FOLLOWING)
+        if (Core.status(tab.id) == Core.FOLLOWING || resized && tab.end)
             list.setSelection(lines.count - 1);
         else
             list.setSelectionFromTop((int) Math.max(0, Math.min(tab.at - lines.origin, lines.count - 1)), tab.offset);
@@ -385,7 +394,7 @@ final class Console {
         protected void onSizeChanged(int w, int h, int oldW, int oldH) {
             super.onSizeChanged(w, h, oldW, oldH);
             if (tab != null && lines.of == tab)
-                showPlace();
+                showPlace(true);
         }
     }
 
@@ -404,7 +413,20 @@ final class Console {
                 return;
             tab.at = lines.origin + first;
             tab.offset = top.getTop() - list.getPaddingTop();
-            Core.rows(tab.id, visible);
+            // The model counts the lines wholly in sight: one cut by an
+            // edge is not, or a line it brings to the end is left half out.
+            int whole = first, rows = visible;
+            if (tab.offset < 0) {
+                whole++;
+                rows--;
+            }
+            View last = list.getChildAt(list.getChildCount() - 1);
+            boolean cut = last.getBottom() > list.getHeight() - list.getPaddingBottom();
+            if (rows > 1 && cut)
+                rows--;
+            tab.end = !cut && first + visible >= lines.count;
+            tab.rows = Math.max(rows, 1);
+            Core.rows(tab.id, tab.rows);
             // Where there is no finger, but a mouse, the list has a line
             // selected and goes back to it: it has to be one in sight.
             int selected = list.getSelectedItemPosition();
@@ -415,7 +437,7 @@ final class Console {
             // itself after the finger has left.
             if (!byHand && Core.status(tab.id) == Core.FOLLOWING)
                 return;
-            Core.scrolled(tab.id, first);
+            Core.scrolled(tab.id, Math.min(whole, lines.count - 1));
             showStrip();
         }
     }

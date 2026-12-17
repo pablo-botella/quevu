@@ -95,6 +95,16 @@ static char *words(JNIEnv *e, jobject v)
     return copy;
 }
 
+/*
+ * Whether a view is selected only because the row of a list it is in is:
+ * without a finger, a list keeps one row selected, and its parts with it.
+ */
+static int row_selected(JNIEnv *e, jobject v)
+{
+    jobject p = obj(e, v, "getParent", "()Landroid/view/ViewParent;");
+    return p && a(e, p, "android/view/View") && is(e, p, "isSelected", "()Z");
+}
+
 static void write_view(walk *w, jobject v)
 {
     JNIEnv *e = w->e;
@@ -113,7 +123,7 @@ static void write_view(walk *w, jobject v)
         put(w, is(e, v, "isChecked", "()Z") ? "[x]" : "[ ]");
     if (w->off || !is(e, v, "isEnabled", "()Z"))
         put(w, " [off]");
-    if (a(e, v, "android/widget/Button") && is(e, v, "isSelected", "()Z"))
+    if (a(e, v, "android/widget/Button") && is(e, v, "isSelected", "()Z") && !row_selected(e, v))
         put(w, " [sel]");
     back = obj(e, v, "getBackground", "()Landroid/graphics/drawable/Drawable;");
     if (back && a(e, back, "android/graphics/drawable/ColorDrawable")) {
