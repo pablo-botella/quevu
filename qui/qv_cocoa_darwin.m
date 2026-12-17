@@ -6,12 +6,14 @@
  * One window with a row of tabs, and nothing else of its own. Every tab
  * is opened by the host, which gives it its name and its weight, and is a
  * whole page: what it shows and, under it, a bar with its tools and its
- * status. There are two kinds:
+ * status. There are three kinds:
  *
  * - a source tab holds a pseudo-console over a log, with the search and
  *   the button that holds the view;
  * - a control tab holds a table of controls, each with a light, a name,
- *   the text of its state and the buttons of its verbs.
+ *   the text of its state and the buttons of its verbs;
+ * - a host tab is lent to a guest, which fills the whole page with what it
+ *   likes. See quevu_guest.h.
  *
  * The menus are the host's too, and go where macOS puts them: on the bar
  * across the top of the screen. The window has no word of any language
@@ -1140,6 +1142,28 @@ typedef struct controls {
 
 @class QVPage;
 
+/* What a host tab holds: somebody else's code, and what it was told. */
+typedef struct host {
+    quevu_guest g;
+    quevu_site  site;
+    int         alive; /* created, and not destroyed yet */
+    int         failed, code;
+    int         w, h, visible;
+} host;
+
+/*
+ * Something that may run a loop of its own: the creation of a guest, or a
+ * function of the host. They wait here and run one at a time, never in
+ * the middle of a command.
+ */
+typedef struct job {
+    struct job *next;
+    uint32_t    id;
+    uint32_t    tab; /* the host tab it belongs to; 0: none */
+    quevu_call  fn;  /* null: create the guest of the tab   */
+    void       *ctx;
+} job;
+
 typedef struct tab {
     uint32_t       id;
     NSString      *title;
@@ -1151,6 +1175,7 @@ typedef struct tab {
     int            is_source;
     source         s;
     controls       c;
+    host          *guest; /* what a host tab holds; null on the other kinds */
 } tab;
 
 /* An entry of one of the host's menus. */
@@ -1172,10 +1197,18 @@ typedef struct menu_item {
     size_t     nitems, items_cap;
     int        menus_dirty;
     int        syncing; /* the row of tabs is being set from here */
+    job       *jobs;
+    int        busy;       /* a job is running...                        */
+    uint32_t   busy_tab;   /* ...for this tab, which stays until it ends */
+    int        tab_closes; /* and goes then                              */
+    int        quits;      /* as the window does                         */
     int        gone;
     id         key_monitor;
 }
 - (void)layoutTab:(uint32_t)id;
+- (void)tabRemove:(uint32_t)id;
+- (void)showCurrent;
+- (void)quit;
 - (void)refreshStrip:(int)i;
 - (void)sourceCommand:(int)i what:(int)id;
 - (int)drain:(int)starting;
@@ -1270,9 +1303,224 @@ static NSTextField *edit_box(NSString *cue)
 {
     size_t i;
     for (i = 0; i < ntabs; i++)
-        if (!tabs[i].is_source && [tabs[i].c.table find:control] >= 0)
+        if (!tabs[i].is_source && !tabs[i].guest && [tabs[i].c.table find:control] >= 0)
             return tabs[i].c.table;
     return nil;
+}
+
+/* ---- guests and calls ---- */
+
+/* The guest of the tab at a position, if there is one and it is there. */
+- (host *)guestAt:(int)i
+{
+    if (i < 0 || (size_t)i >= ntabs || !tabs[i].guest || !tabs[i].guest->alive)
+        return NULL;
+    return tabs[i].guest;
+}
+
+/* Hands the keyboard to the guest in front, if that is what is there. */
+- (void)focusGuest
+{
+    host *g = [self guestAt:[self current]];
+    if (g && g->g.focus)
+        g->g.focus(g->g.ctx, QUEVU_FOCUS_DIRECT);
+}
+
+/* Whether the keyboard is in something on the page of a tab. */
+- (BOOL)keyboardIn:(int)i
+{
+    NSResponder *r = [window firstResponder];
+    return i >= 0 && [r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:(NSView *)tabs[i].page];
+}
+
+/* Every guest knows whether its tab is the one in front. */
+- (void)showGuests
+{
+    int cur = [self current], i;
+    for (i = 0; (size_t)i < ntabs; i++) {
+        host *g = [self guestAt:i];
+        if (g && g->visible != (i == cur)) {
+            g->visible = i == cur;
+            if (g->g.show)
+                g->g.show(g->g.ctx, g->visible);
+        }
+    }
+}
+
+/* Tells a guest how much place it has, if that changed. */
+- (void)sizeGuest:(int)i
+{
+    host  *g = [self guestAt:i];
+    NSSize size;
+    if (!g)
+        return;
+    size = [(NSView *)tabs[i].page bounds].size;
+    if ((int)size.width == g->w && (int)size.height == g->h)
+        return;
+    g->w = (int)size.width;
+    g->h = (int)size.height;
+    if (g->g.resize)
+        g->g.resize(g->g.ctx, g->w, g->h);
+}
+
+/* The last thing a guest hears. Its views are still there. */
+static void end_guest(host *g)
+{
+    if (!g->alive)
+        return;
+    g->alive = 0;
+    if (g->g.destroy)
+        g->g.destroy(g->g.ctx);
+}
+
+/* Tells the host of the window that nothing of a guest runs any more. */
+static void emit_end(const tab *t)
+{
+    if (t->guest)
+        qv_emit(QUEVU_EV_HOST_END, t->id, t->guest->failed != 0, (uint32_t)t->guest->code, 0);
+}
+
+/* A guest whose keys do not pass through here gives the keyboard back. */
+static void guest_leaves(void *p, int32_t backward)
+{
+    QVController *a = the_app;
+    (void)p;
+    (void)backward; /* the row of tabs is both before and after the page */
+    if (!a || a->gone)
+        return;
+    if (![a->tabs_ctl acceptsFirstResponder] || ![a->window makeFirstResponder:a->tabs_ctl])
+        [a->window makeFirstResponder:nil];
+}
+
+- (void)addJob:(uint32_t)id tab:(uint32_t)tab_id fn:(quevu_call)fn ctx:(void *)ctx
+{
+    job *j = qv_alloc(sizeof *j), **last = &jobs;
+    j->id = id;
+    j->tab = tab_id;
+    j->fn = fn;
+    j->ctx = ctx;
+    while (*last)
+        last = &(*last)->next;
+    *last = j;
+}
+
+/*
+ * A job runs from a timer and not from the main queue: a loop inside it
+ * would find that queue busy with the job, and no command would arrive.
+ */
+- (void)callForJob
+{
+    [self performSelector:@selector(runJob) withObject:nil afterDelay:0 inModes:@[ NSRunLoopCommonModes ]];
+}
+
+/*
+ * Runs the job that has waited longest. While it runs the window may be
+ * alive, inside a loop of the job: commands are applied as they come, but
+ * for the two that would pull the floor from under it. Those are noted,
+ * and done here when it returns.
+ */
+- (void)runJob
+{
+    job     *j = jobs;
+    int      i, ran = 0;
+    uint32_t tab_id;
+
+    if (gone || busy || !j)
+        return;
+    jobs = j->next;
+    busy = 1;
+    busy_tab = tab_id = j->tab;
+
+    i = tab_id ? [self tabIndex:tab_id] : -1;
+    if (!j->fn) {
+        host *g = i >= 0 ? tabs[i].guest : NULL;
+        if (g) {
+            /* The toolkit does the fonts and the scale by itself. */
+            g->site.size = sizeof g->site;
+            g->site.parent = tabs[i].page;
+            g->site.window = window;
+            g->site.host = g;
+            g->site.leave = guest_leaves;
+            g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
+            g->failed = g->code != 0;
+            g->alive = !g->failed;
+            if (g->failed)
+                tab_closes = 1;
+        }
+    } else {
+        ran = !tab_id || [self guestAt:i] != NULL;
+        if (ran)
+            j->fn(j->ctx, window);
+        qv_emit(QUEVU_EV_CALL_END, j->id, (uint32_t)ran, 0, 0);
+    }
+    busy = 0;
+    busy_tab = 0;
+    if (quits) {
+        free(j);
+        [self quit];
+        return;
+    }
+    if (tab_closes) {
+        tab_closes = 0;
+        [self tabRemove:tab_id];
+    } else if (!j->fn && (i = [self tabIndex:tab_id]) >= 0) {
+        /* The guest is in: it learns where it stands. */
+        tabs[i].guest->w = tabs[i].guest->h = -1;
+        [self sizeGuest:i];
+        [self showCurrent];
+        if (i == [self current])
+            [self focusGuest];
+    }
+    free(j);
+    if (jobs)
+        [self callForJob];
+}
+
+/*
+ * Offers a key to the guest in front, if the keyboard is inside it.
+ * Returns whether it is used up.
+ */
+- (BOOL)guestKey:(NSEvent *)ev
+{
+    int        i = [self current];
+    host      *g = [self guestAt:i];
+    NSString  *chars = [ev charactersIgnoringModifiers];
+    unichar    c = [chars length] > 0 ? [chars characterAtIndex:0] : 0;
+    NSUInteger flags = [ev modifierFlags];
+    uint32_t   key = 0, mods = 0;
+
+    if (!g || !g->g.key || ![self keyboardIn:i])
+        return NO;
+    if (flags & NSEventModifierFlagShift)
+        mods |= QUEVU_MOD_SHIFT;
+    if (flags & NSEventModifierFlagControl)
+        mods |= QUEVU_MOD_CTRL;
+    if (flags & NSEventModifierFlagOption)
+        mods |= QUEVU_MOD_ALT;
+    switch (c) {
+    case NSCarriageReturnCharacter:
+    case NSEnterCharacter:
+        key = QUEVU_KEY_ENTER;
+        break;
+    case 0x1b:
+        key = QUEVU_KEY_ESCAPE;
+        break;
+    case NSTabCharacter:
+    case NSBackTabCharacter:
+        key = QUEVU_KEY_TAB;
+        break;
+    case NSF3FunctionKey:
+        key = QUEVU_KEY_F3;
+        break;
+    case 'f':
+    case 'F':
+        if (flags & NSEventModifierFlagCommand)
+            key = QUEVU_KEY_FIND;
+        break;
+    default:
+        break;
+    }
+    return key && g->g.key(g->g.ctx, key, mods) != 0;
 }
 
 /*
@@ -1311,6 +1559,8 @@ static NSTextField *edit_box(NSString *cue)
     if (i < 0 || (size_t)i >= ntabs)
         return;
     t = &tabs[i];
+    if (t->guest)
+        return;
     if (!t->is_source) {
         /* A table of controls says only what the host has to say. */
         [t->c.strip setStringValue:t->note ? t->note : @""];
@@ -1377,6 +1627,7 @@ static NSTextField *edit_box(NSString *cue)
 - (void)showCurrent
 {
     int cur = [self current];
+    [self showGuests];
     if (cur < 0)
         return;
     if (tabs[cur].unseen) {
@@ -1397,6 +1648,10 @@ static NSTextField *edit_box(NSString *cue)
     if (i < 0)
         return;
     t = &tabs[i];
+    if (t->guest) {
+        [self sizeGuest:i];
+        return;
+    }
     size = [t->page bounds].size;
     w = size.width, h = size.height;
 
@@ -1744,7 +1999,7 @@ static int64_t picked(NSTextField *box)
     size_t   i;
     uint32_t k;
     for (i = 0; i < ntabs; i++)
-        if (!tabs[i].is_source)
+        if (!tabs[i].is_source && !tabs[i].guest)
             for (k = 0; k < tabs[i].c.verbs.n; k++)
                 if (tabs[i].c.buttons[k] == button) {
                     qv_emit(QUEVU_EV_TAB_VERB, tabs[i].id, tabs[i].c.verbs.v[k].id, 0, 0);
@@ -1885,6 +2140,22 @@ static int64_t picked(NSTextField *box)
     [self insertTab:t];
 }
 
+- (void)addHost:(uint32_t)id title:(NSString *)title weight:(int32_t)weight guest:(const quevu_guest *)guest
+{
+    tab t;
+
+    memset(&t, 0, sizeof t);
+    t.id = id;
+    t.title = [title retain];
+    t.weight = weight;
+    t.guest = qv_alloc(sizeof *t.guest);
+    t.guest->g = *guest;
+    t.page = [[QVPage alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
+    t.page->tab = id;
+    [self insertTab:t];
+    [self addJob:0 tab:id fn:NULL ctx:NULL];
+}
+
 /* Lets go of what a tab holds. */
 - (void)freeTab:(tab *)t
 {
@@ -1898,6 +2169,8 @@ static int64_t picked(NSTextField *box)
             [o release];
         [s->find_status release];
         [s->last_query release];
+    } else if (t->guest) {
+        free(t->guest);
     } else {
         for (k = 0; k < t->c.verbs.n; k++)
             [t->c.buttons[k] release];
@@ -1921,7 +2194,7 @@ static int64_t picked(NSTextField *box)
     controls *ct;
     uint32_t  k;
 
-    if (i < 0 || tabs[i].is_source)
+    if (i < 0 || tabs[i].is_source || tabs[i].guest)
         return;
     ct = &tabs[i].c;
     if (!qv_verbs_equal(&ct->verbs, &c->verbs)) {
@@ -1946,11 +2219,20 @@ static int64_t picked(NSTextField *box)
 
 - (void)tabRemove:(uint32_t)id
 {
-    int i = [self tabIndex:id];
-    tab gone_tab;
+    int  i = [self tabIndex:id];
+    BOOL had_keyboard;
+    tab  gone_tab;
 
     if (i < 0)
         return;
+    if (busy && busy_tab == id) {
+        /* Something of its guest is running: when it returns. */
+        tab_closes = 1;
+        return;
+    }
+    had_keyboard = tabs[i].guest && [self keyboardIn:i];
+    if (tabs[i].guest)
+        end_guest(tabs[i].guest);
     gone_tab = tabs[i];
     memmove(&tabs[i], &tabs[i + 1], (ntabs - (size_t)i - 1) * sizeof *tabs);
     ntabs--;
@@ -1962,9 +2244,18 @@ static int64_t picked(NSTextField *box)
     syncing = 1;
     [tabs_ctl removeTabViewItem:gone_tab.item];
     syncing = 0;
+    emit_end(&gone_tab);
     [self freeTab:&gone_tab];
     [self syncFront];
     [self showCurrent];
+    if (had_keyboard) {
+        /* The keyboard does not stay on something that is gone. */
+        source *s = [self sourceAt:[self current]];
+        if (s)
+            [window makeFirstResponder:s->view];
+        else
+            [self focusGuest];
+    }
 }
 
 /* The user chose a tab in the row. */
@@ -1980,6 +2271,8 @@ static int64_t picked(NSTextField *box)
             [self showCurrent];
             if (tabs[i].is_source)
                 [window makeFirstResponder:tabs[i].s.view];
+            else
+                [self focusGuest];
             return;
         }
 }
@@ -2170,6 +2463,7 @@ static int64_t picked(NSTextField *box)
             front = c->id;
             [self syncFront];
             [self showCurrent];
+            [self focusGuest];
         }
         break;
     case QV_TAB_REMOVE:
@@ -2188,7 +2482,7 @@ static int64_t picked(NSTextField *box)
         break;
     case QV_CONTROL_ADD:
         i = [self tabIndex:c->tab];
-        if (i >= 0 && !tabs[i].is_source)
+        if (i >= 0 && !tabs[i].is_source && !tabs[i].guest)
             [tabs[i].c.table add:c->id name:take_text(c)];
         break;
     case QV_CONTROL_STATE:
@@ -2274,27 +2568,51 @@ static int64_t picked(NSTextField *box)
             [window orderOut:nil];
         }
         break;
+    case QV_HOST_ADD:
+        [self addHost:c->id title:take_text(c) weight:c->weight guest:&c->guest];
+        break;
+    case QV_CALL:
+        [self addJob:c->id tab:c->tab fn:c->fn ctx:c->ctx];
+        break;
     case QV_QUIT:
-        /* The window goes, and the loop with it. */
-        gone = 1;
-        [window orderOut:nil];
-        [NSApp stop:nil];
-        /* The loop looks at whether to stop only after an event. */
-        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                            location:NSZeroPoint
-                                       modifierFlags:0
-                                           timestamp:0
-                                        windowNumber:0
-                                             context:nil
-                                             subtype:0
-                                               data1:0
-                                               data2:0]
-                 atStart:YES];
+        if (busy) {
+            /* Something runs on top of this window: when it returns. */
+            quits = 1;
+            break;
+        }
+        [self quit];
         return 1;
     default:
         break;
     }
     return 0;
+}
+
+/* The window goes, and the loop with it. */
+- (void)quit
+{
+    size_t i;
+
+    for (i = 0; i < ntabs; i++)
+        if (tabs[i].guest)
+            end_guest(tabs[i].guest);
+    for (i = 0; i < ntabs; i++)
+        emit_end(&tabs[i]);
+    gone = 1;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    [window orderOut:nil];
+    [NSApp stop:nil];
+    /* The loop looks at whether to stop only after an event. */
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:0
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:YES];
 }
 
 /* Applies everything the host has queued. Returns 1 if the window is gone. */
@@ -2317,6 +2635,8 @@ static int64_t picked(NSTextField *box)
     }
     if (!ended && menus_dirty)
         [self rebuildMenus];
+    if (!ended && jobs && !busy)
+        [self callForJob];
     return ended;
 }
 
@@ -2347,6 +2667,11 @@ static int64_t picked(NSTextField *box)
     int       id = 0;
 
     if (gone || [ev window] != window)
+        return NO;
+    if ([self guestKey:ev])
+        return YES;
+    /* A guest that did not want it may still have a use for it inside. */
+    if ([self current] >= 0 && tabs[[self current]].guest)
         return NO;
     if (c == NSF3FunctionKey)
         id = shift ? ID_FIND_NEWER : ID_FIND_OLDER;
@@ -2403,6 +2728,11 @@ static int64_t picked(NSTextField *box)
         [self freeTab:&tabs[i]];
     }
     free(tabs);
+    while (jobs) {
+        job *next = jobs->next;
+        free(jobs);
+        jobs = next;
+    }
     for (i = 0; i < nitems; i++)
         [items[i].label release];
     free(items);

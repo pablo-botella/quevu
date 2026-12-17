@@ -4,12 +4,14 @@
  * One window with a row of tabs, and nothing else of its own. Every tab
  * is opened by the host, which gives it its name and its weight, and is a
  * whole page: what it shows and, under it, a bar with its tools and its
- * status. There are two kinds:
+ * status. There are three kinds:
  *
  * - a source tab holds a pseudo-console over a log, with the search and
  *   the button that holds the view;
  * - a control tab holds a table of controls, each with a light, a name,
- *   the text of its state and the buttons of its verbs.
+ *   the text of its state and the buttons of its verbs;
+ * - a host tab is lent to a guest, which fills the whole page with what it
+ *   likes. See quevu_guest.h.
  *
  * The menu bar and the menu of the icon in the notification area are the
  * host's too. The window has no word of any language and decides nothing:
@@ -25,6 +27,8 @@
 #include <string.h>
 
 #include "qv_win.h"
+
+#include <ole2.h>
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -98,6 +102,32 @@ typedef struct controls {
     HWND    *buttons;
 } controls;
 
+/* What a host tab holds: somebody else's code, and what it was told. */
+typedef struct host {
+    quevu_guest g;
+    quevu_site  site;
+    HWND        tabs_ctl;
+    int         alive;  /* created, and not destroyed yet */
+    int         failed; /* it could not be created        */
+    int32_t     code;   /* and this is why                */
+    int         w, h;
+    int         shown;
+} host;
+
+/*
+ * Something that may run a message loop of its own: the creation of a
+ * guest, or a function of the host. They wait here and run one at a time,
+ * each from a message of its own and never in the middle of a batch of
+ * commands, so the commands keep their order whatever is open.
+ */
+typedef struct job {
+    struct job *next;
+    uint32_t    id;
+    uint32_t    tab; /* the host tab it belongs to; 0: none */
+    quevu_call  fn;  /* null: create the guest of the tab   */
+    void       *ctx;
+} job;
+
 typedef struct tab {
     uint32_t id;
     WCHAR   *title;
@@ -108,6 +138,7 @@ typedef struct tab {
     int      is_source;
     source   s;
     controls c;
+    host    *guest; /* what a host tab holds; null on the other kinds    */
 } tab;
 
 /* An entry of one of the host's menus. */
@@ -136,7 +167,17 @@ typedef struct app {
     size_t    nitems, items_cap;
     UINT      next_cmd;
     int       tray, tray_shown;
+    int       applying, again; /* a batch of commands is being applied; more came */
+    job      *jobs;
+    int       busy;       /* a job is running...                        */
+    uint32_t  busy_tab;   /* ...for this tab, which stays until it ends */
+    int       tab_closes; /* and goes then                              */
+    int       quits;      /* as the window does                         */
+    HWND      guest_focus; /* where the keyboard was inside a guest     */
 } app;
+
+/* COM is started on this thread, once, the first time a job runs. */
+static int ole_started;
 
 /* ---- helpers ---- */
 
@@ -303,12 +344,20 @@ static source *source_at(app *a, int i)
     return &a->tabs[i].s;
 }
 
+/* The guest of the tab at a position, if there is one and it is there. */
+static host *guest_at(app *a, int i)
+{
+    if (i < 0 || (size_t)i >= a->ntabs || !a->tabs[i].guest || !a->tabs[i].guest->alive)
+        return NULL;
+    return a->tabs[i].guest;
+}
+
 /* The table that holds a control. */
 static qv_table *table_of(app *a, uint32_t control)
 {
     size_t i;
     for (i = 0; i < a->ntabs; i++)
-        if (!a->tabs[i].is_source) {
+        if (a->tabs[i].c.table) {
             qv_table *t = qv_table_of(a->tabs[i].c.table);
             if (t && qv_table_has(t, control))
                 return t;
@@ -362,6 +411,8 @@ static void refresh_strip(app *a, int i)
     if (i < 0 || (size_t)i >= a->ntabs)
         return;
     t = &a->tabs[i];
+    if (t->guest)
+        return;
     if (!t->is_source) {
         /* A table of controls says only what the host has to say. */
         SetWindowTextW(t->c.strip, ws(t->note));
@@ -437,8 +488,24 @@ static void show_current(app *a)
             ShowWindow(a->tabs[i].page, SW_HIDE);
         }
     }
+    for (i = 0; i < a->ntabs; i++) {
+        host *g = guest_at(a, (int)i);
+        if (g && g->shown != ((int)i == cur)) {
+            g->shown = (int)i == cur;
+            if (g->g.show)
+                g->g.show(g->g.ctx, g->shown);
+        }
+    }
     if (cur >= 0)
         refresh_strip(a, cur);
+}
+
+/* Hands the keyboard to the guest in front, if that is what is there. */
+static void focus_guest(app *a, int how)
+{
+    host *g = guest_at(a, current(a));
+    if (g && g->g.focus)
+        g->g.focus(g->g.ctx, how);
 }
 
 /* Lays out what a tab holds: its content on top and its bar under it. */
@@ -447,7 +514,14 @@ static void layout_page(app *a, size_t i, int w, int h)
     tab *t = &a->tabs[i];
     int  pad = sc(a, 8), bh = sc(a, 28), fb = sc(a, 26), bar_h = sc(a, 36), gap = sc(a, 2);
 
-    if (t->is_source) {
+    if (t->guest) {
+        host *g = t->guest;
+        if (g->alive && (g->w != w || g->h != h)) {
+            g->w = w, g->h = h;
+            if (g->g.resize)
+                g->g.resize(g->g.ctx, w, h);
+        }
+    } else if (t->is_source) {
         source *s = &t->s;
         int  range_h = s->range_open ? sc(a, 34) : 0;
         int  top = h - bar_h - range_h > 0 ? h - bar_h - range_h : 0;
@@ -680,9 +754,199 @@ static void add_controls(app *a, uint32_t id, WCHAR *title, int32_t weight)
     insert_tab(a, t);
 }
 
+/* ---- guests and calls ---- */
+
+/* A guest whose keys do not pass through here gives the keyboard back. */
+static void guest_leaves(void *p, int32_t backward)
+{
+    const host *g = p;
+    (void)backward; /* the row of tabs is both before and after the page */
+    SetFocus(g->tabs_ctl);
+}
+
+static void add_job(app *a, uint32_t id, uint32_t tab, quevu_call fn, void *ctx)
+{
+    job *j = qv_alloc(sizeof *j), **last = &a->jobs;
+    j->id = id;
+    j->tab = tab;
+    j->fn = fn;
+    j->ctx = ctx;
+    while (*last)
+        last = &(*last)->next;
+    *last = j;
+}
+
+static void add_host(app *a, uint32_t id, WCHAR *title, int32_t weight, const quevu_guest *guest)
+{
+    tab   t = {0};
+    host *g = qv_alloc(sizeof *g);
+
+    g->g = *guest;
+    g->tabs_ctl = a->tabs_ctl;
+    t.id = id;
+    t.title = title;
+    t.weight = weight;
+    t.page = new_page(a);
+    t.guest = g;
+    insert_tab(a, t);
+    add_job(a, 0, id, NULL, NULL);
+}
+
+/* The last thing a guest hears. Its windows are still there. */
+static void end_guest(host *g)
+{
+    if (!g->alive)
+        return;
+    g->alive = 0;
+    g->g.destroy(g->g.ctx);
+}
+
+/* Tells the host of the window that nothing of a guest runs any more. */
+static void emit_end(const tab *t)
+{
+    if (t->guest)
+        qv_emit(QUEVU_EV_HOST_END, t->id, t->guest->failed != 0, (uint32_t)t->guest->code, 0);
+}
+
+static void site_of(const app *a, host *g, HWND page)
+{
+    g->site.size = sizeof g->site;
+    g->site.dpi = a->dpi;
+    g->site.parent = page;
+    g->site.window = a->hwnd;
+    g->site.font = a->font_ui;
+    g->site.host = g;
+    g->site.leave = guest_leaves;
+}
+
+static void tab_remove(app *a, uint32_t id);
+
+/*
+ * Runs the job that has waited longest. While it runs the window may be
+ * alive, inside a message loop of the job: commands are applied as they
+ * come, but for the two that would pull the floor from under it. Those
+ * are noted, and done here when it returns.
+ */
+static void run_job(app *a)
+{
+    job     *j = a->jobs;
+    HWND     hwnd = a->hwnd;
+    int      i, ran = 0;
+    uint32_t tab_id;
+
+    if (a->busy || a->applying || !j)
+        return;
+    a->jobs = j->next;
+    a->busy = 1;
+    a->busy_tab = tab_id = j->tab;
+    if (!ole_started)
+        ole_started = SUCCEEDED(OleInitialize(NULL)) ? 1 : -1;
+
+    i = tab_id ? tab_index(a, tab_id) : -1;
+    if (!j->fn) {
+        host *g = i >= 0 ? a->tabs[i].guest : NULL;
+        if (g) {
+            site_of(a, g, a->tabs[i].page);
+            g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
+            g->failed = g->code != 0;
+            g->alive = !g->failed;
+            /* The scale may have changed while it was being created. */
+            if (g->alive && (g->site.dpi != a->dpi || g->site.font != (void *)a->font_ui)) {
+                site_of(a, g, a->tabs[tab_index(a, tab_id)].page);
+                if (g->g.style)
+                    g->g.style(g->g.ctx, &g->site);
+            }
+            if (g->failed)
+                a->tab_closes = 1;
+        }
+    } else {
+        ran = !tab_id || guest_at(a, i) != NULL;
+        if (ran)
+            j->fn(j->ctx, hwnd);
+        qv_emit(QUEVU_EV_CALL_END, j->id, (uint32_t)ran, 0, 0);
+    }
+    /* Nobody but this code destroys the window; but if somebody did... */
+    if ((app *)GetWindowLongPtrW(hwnd, GWLP_USERDATA) != a) {
+        free(j);
+        return;
+    }
+    a->busy = 0;
+    a->busy_tab = 0;
+    if (a->quits) {
+        free(j);
+        DestroyWindow(hwnd);
+        return;
+    }
+    if (a->tab_closes) {
+        a->tab_closes = 0;
+        tab_remove(a, tab_id);
+    } else if (!j->fn && (i = tab_index(a, tab_id)) >= 0) {
+        /* The guest is in: it learns where it stands. */
+        a->tabs[i].guest->w = a->tabs[i].guest->h = -1;
+        relayout_page(a, (size_t)i);
+        show_current(a);
+        if (i == current(a))
+            focus_guest(a, QUEVU_FOCUS_DIRECT);
+    }
+    free(j);
+    if (a->jobs)
+        PostMessageW(hwnd, WM_QV_JOB, 0, 0);
+}
+
+/*
+ * Offers a key to the guest in front, if the keyboard is inside it.
+ * Returns 1 if it is used up. Walking with Tab from the row of tabs is
+ * how the keyboard gets there.
+ */
+static int guest_key(app *a, const MSG *msg)
+{
+    int      i = current(a);
+    host    *g = guest_at(a, i);
+    uint32_t key = 0, mods = 0;
+
+    if (!g)
+        return 0;
+    if (GetKeyState(VK_SHIFT) < 0)
+        mods |= QUEVU_MOD_SHIFT;
+    if (GetKeyState(VK_CONTROL) < 0)
+        mods |= QUEVU_MOD_CTRL;
+    if (GetKeyState(VK_MENU) < 0)
+        mods |= QUEVU_MOD_ALT;
+    if (msg->hwnd == a->tabs_ctl) {
+        if (msg->wParam != VK_TAB || (mods & ~QUEVU_MOD_SHIFT) || !g->g.focus)
+            return 0;
+        g->g.focus(g->g.ctx, mods & QUEVU_MOD_SHIFT ? QUEVU_FOCUS_BACKWARD : QUEVU_FOCUS_FORWARD);
+        return 1;
+    }
+    if (!g->g.key || !IsChild(a->tabs[i].page, msg->hwnd))
+        return 0;
+    switch (msg->wParam) {
+    case VK_RETURN:
+        key = QUEVU_KEY_ENTER;
+        break;
+    case VK_ESCAPE:
+        key = QUEVU_KEY_ESCAPE;
+        break;
+    case VK_TAB:
+        key = QUEVU_KEY_TAB;
+        break;
+    case VK_F3:
+        key = QUEVU_KEY_F3;
+        break;
+    case 'F':
+        if (mods & QUEVU_MOD_CTRL)
+            key = QUEVU_KEY_FIND;
+        break;
+    default:
+        break;
+    }
+    return key && g->g.key(g->g.ctx, key, mods) != 0;
+}
+
 /* Frees what a tab owns besides its windows. */
 static void free_tab(tab *t)
 {
+    free(t->guest);
     free(t->title);
     free(t->note);
     free(t->s.find_status);
@@ -1139,6 +1403,8 @@ static void page_command(app *a, int i, UINT id, HWND ctl)
     tab *t = &a->tabs[i];
     uint32_t k;
 
+    if (t->guest)
+        return;
     if (t->is_source) {
         source_command(a, i, id);
         return;
@@ -1201,7 +1467,7 @@ static void tab_verbs(app *a, qv_cmd *c)
     controls *ct;
     uint32_t  k;
 
-    if (i < 0 || a->tabs[i].is_source)
+    if (i < 0 || a->tabs[i].is_source || a->tabs[i].guest)
         return;
     ct = &a->tabs[i].c;
     if (!qv_verbs_equal(&ct->verbs, &c->verbs)) {
@@ -1222,16 +1488,25 @@ static void tab_verbs(app *a, qv_cmd *c)
 
 static void tab_remove(app *a, uint32_t id)
 {
-    int i = tab_index(a, id);
+    int i = tab_index(a, id), had_keyboard;
     tab gone;
 
     if (i < 0)
         return;
+    if (a->busy && a->busy_tab == id) {
+        /* Something of its guest is running: when it returns. */
+        a->tab_closes = 1;
+        return;
+    }
+    had_keyboard = a->tabs[i].guest && IsChild(a->tabs[i].page, GetFocus());
+    if (a->tabs[i].guest)
+        end_guest(a->tabs[i].guest);
     gone = a->tabs[i];
     memmove(&a->tabs[i], &a->tabs[i + 1], (a->ntabs - (size_t)i - 1) * sizeof *a->tabs);
     a->ntabs--;
     /* The page takes everything on it along. */
     DestroyWindow(gone.page);
+    emit_end(&gone);
     free_tab(&gone);
     SendMessageW(a->tabs_ctl, TCM_DELETEITEM, (WPARAM)i, 0);
     if (a->front == id) {
@@ -1242,6 +1517,14 @@ static void tab_remove(app *a, uint32_t id)
     sync_front(a);
     layout(a);
     show_current(a);
+    if (had_keyboard) {
+        /* The keyboard does not stay on something that is gone. */
+        source *s = source_at(a, current(a));
+        if (guest_at(a, current(a)))
+            focus_guest(a, QUEVU_FOCUS_DIRECT);
+        else
+            SetFocus(s ? s->view : a->ntabs ? a->tabs_ctl : a->hwnd);
+    }
 }
 
 /* Does what a command says. Returns 1 if the window is gone with it. */
@@ -1273,6 +1556,7 @@ static int apply(app *a, qv_cmd *c)
             a->front = c->id;
             sync_front(a);
             show_current(a);
+            focus_guest(a, QUEVU_FOCUS_DIRECT);
         }
         break;
     case QV_TAB_REMOVE:
@@ -1291,7 +1575,7 @@ static int apply(app *a, qv_cmd *c)
         break;
     case QV_CONTROL_ADD:
         i = tab_index(a, c->tab);
-        if (i >= 0 && !a->tabs[i].is_source && (t = qv_table_of(a->tabs[i].c.table)) != NULL)
+        if (i >= 0 && a->tabs[i].c.table && (t = qv_table_of(a->tabs[i].c.table)) != NULL)
             qv_table_add(t, c->id, take_text(c));
         break;
     case QV_CONTROL_STATE:
@@ -1382,7 +1666,18 @@ static int apply(app *a, qv_cmd *c)
         else
             ShowWindow(a->hwnd, SW_HIDE);
         break;
+    case QV_HOST_ADD:
+        add_host(a, c->id, take_text(c), c->weight, &c->guest);
+        break;
+    case QV_CALL:
+        add_job(a, c->id, c->tab, c->fn, c->ctx);
+        break;
     case QV_QUIT:
+        if (a->busy) {
+            /* Something runs on top of this window: when it returns. */
+            a->quits = 1;
+            break;
+        }
         /* The window goes, and a with it. */
         DestroyWindow(a->hwnd);
         return 1;
@@ -1390,6 +1685,44 @@ static int apply(app *a, qv_cmd *c)
         break;
     }
     return 0;
+}
+
+/*
+ * Applies everything the host has queued. Returns 1 if the window, and a
+ * with it, is gone. If applying a command makes messages arrive, what they
+ * bring waits for its turn behind it.
+ */
+static int apply_queued(app *a, int starting)
+{
+    int gone = 0;
+
+    if (a->applying) {
+        a->again = 1;
+        return 0;
+    }
+    a->applying = 1;
+    do {
+        qv_cmd *c = qv_drain();
+        a->again = 0;
+        while (c) {
+            qv_cmd *next = c->next;
+            /*
+             * A quit destroys the window: what came after it is dropped.
+             * One asked for while no window was open does nothing: it must
+             * not close a window that came afterwards.
+             */
+            if (!gone && !(starting && c->kind == QV_QUIT))
+                gone = apply(a, c);
+            qv_cmd_free(c);
+            c = next;
+        }
+    } while (!gone && a->again);
+    if (!gone) {
+        a->applying = 0;
+        if (a->jobs && !a->busy)
+            PostMessageW(a->hwnd, WM_QV_JOB, 0, 0);
+    }
+    return gone;
 }
 
 /* The new scale of the monitor reaches everything that has a font. */
@@ -1412,6 +1745,13 @@ static void rescale(app *a)
                 SendMessageW(icon[k], WM_SETFONT, (WPARAM)a->font_icon, 1);
             if (v)
                 qv_view_set_font(v, a->font_mono, a->cw, a->ch);
+        } else if (t->guest) {
+            host *g = t->guest;
+            if (g->alive) {
+                site_of(a, g, t->page);
+                if (g->g.style)
+                    g->g.style(g->g.ctx, &g->site);
+            }
         } else {
             qv_table *tb = qv_table_of(t->c.table);
             uint32_t  k;
@@ -1461,9 +1801,16 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
                 DestroyMenu(a->tray_menu);
             if (a->bar && !has_entries(a, QUEVU_MENU_BAR))
                 DestroyMenu(a->bar);
-            for (i = 0; i < a->ntabs; i++)
+            for (i = 0; i < a->ntabs; i++) {
+                emit_end(&a->tabs[i]);
                 free_tab(&a->tabs[i]);
+            }
             free(a->tabs);
+            while (a->jobs) {
+                job *next = a->jobs->next;
+                free(a->jobs);
+                a->jobs = next;
+            }
             for (i = 0; i < a->nitems; i++)
                 free(a->items[i].label);
             free(a->items);
@@ -1478,19 +1825,33 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     switch (msg) {
-    case WM_QV_WAKE: {
-        qv_cmd *c = qv_drain();
-        int     gone = 0;
-        while (c) {
-            qv_cmd *next = c->next;
-            /* A quit destroys the window: what came after it is dropped. */
-            if (!gone)
-                gone = apply(a, c);
-            qv_cmd_free(c);
-            c = next;
-        }
+    case WM_QV_WAKE:
+        apply_queued(a, 0);
         return 0;
-    }
+    case WM_QV_JOB:
+        run_job(a);
+        return 0;
+    case WM_ACTIVATE:
+        /* The keyboard comes back to where it was inside a guest. */
+        if (LOWORD(wparam) == WA_INACTIVE) {
+            HWND f = GetFocus();
+            if (guest_at(a, current(a)) && IsChild(a->tabs[current(a)].page, f))
+                a->guest_focus = f;
+            else
+                a->guest_focus = NULL;
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    case WM_SETFOCUS:
+        if (guest_at(a, current(a))) {
+            HWND f = a->guest_focus;
+            a->guest_focus = NULL;
+            if (f && IsChild(a->tabs[current(a)].page, f))
+                SetFocus(f);
+            else
+                focus_guest(a, QUEVU_FOCUS_DIRECT);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     case WM_QV_STATE:
         refresh_strip(a, tab_index(a, (uint32_t)wparam));
         return 0;
@@ -1547,6 +1908,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
                 show_current(a);
                 if ((s = source_at(a, (int)sel)) != NULL)
                     SetFocus(s->view);
+                focus_guest(a, QUEVU_FOCUS_DIRECT);
             }
         }
         return 0;
@@ -1567,10 +1929,15 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         else
             qv_emit(QUEVU_EV_CLOSE, 0, 0, 0, 0);
         return 0;
-    case WM_DESTROY:
+    case WM_DESTROY: {
+        size_t i;
+        for (i = 0; i < a->ntabs; i++)
+            if (a->tabs[i].guest)
+                end_guest(a->tabs[i].guest);
         tray_icon(a, 0);
         PostQuitMessage(0);
         return 0;
+    }
     default:
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
@@ -1624,7 +1991,6 @@ int qv_win_run(const uint16_t *title)
     HANDLE      themed;
     HWND        hwnd;
     app        *a;
-    qv_cmd     *c;
     UINT        dpi;
     MSG         msg;
 
@@ -1691,18 +2057,7 @@ int qv_win_run(const uint16_t *title)
      * before the window is shown: it opens with its tabs and its menu,
      * not empty and then filling up.
      */
-    c = qv_drain();
-    while (c) {
-        qv_cmd *next = c->next;
-        /*
-         * A quit asked for while no window was open does nothing: it
-         * must not close a window that came afterwards.
-         */
-        if (c->kind != QV_QUIT)
-            apply(a, c);
-        qv_cmd_free(c);
-        c = next;
-    }
+    apply_queued(a, 1);
     /* A sensible first size, in the units of this monitor. */
     dpi = GetDpiForWindow(hwnd);
     if (dpi < 96)
@@ -1725,6 +2080,9 @@ int qv_win_run(const uint16_t *title)
         if (msg.message == WM_KEYDOWN) {
             int  shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0;
             UINT id = 0;
+            a = (app *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if (a && guest_key(a, &msg))
+                continue;
             if (msg.wParam == VK_F3)
                 id = shift ? ID_FIND_NEWER : ID_FIND_OLDER;
             else if (ctrl && msg.wParam == 'F')
@@ -1742,6 +2100,9 @@ int qv_win_run(const uint16_t *title)
     }
 
     qv_detach();
+    if (ole_started > 0)
+        OleUninitialize();
+    ole_started = 0;
     themed_leave(themed, cookie);
     return 0;
 }

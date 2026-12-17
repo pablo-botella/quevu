@@ -88,3 +88,8 @@ int qv_win_has_tray(void)
 {
     return 0;
 }
+
+int qv_win_has_guests(void)
+{
+    return 1;
+}

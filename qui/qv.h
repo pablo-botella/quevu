@@ -160,6 +160,8 @@ enum {
     QV_GOTO,            /* id: tab, lines, seq: mark, history             */
     QV_FIND_STATUS,     /* id: tab, text, seq: resume, history            */
     QV_SHOW,            /* full: visible                                  */
+    QV_HOST_ADD,        /* id, text: title, weight, guest                 */
+    QV_CALL,            /* id, tab, fn, ctx                               */
     QV_QUIT
 };
 
@@ -177,6 +179,9 @@ typedef struct qv_cmd {
     qv_verbs  verbs;
     qv_line  *lines;
     uint32_t  nlines;
+    quevu_guest guest;
+    quevu_call  fn;
+    void       *ctx;
 } qv_cmd;
 
 qv_cmd *qv_cmd_new(int kind);
@@ -191,6 +196,10 @@ void qv_cmd_free(qv_cmd *c);
  */
 uint32_t qv_new_id(void);
 void     qv_post(qv_cmd *c);  /* host side; the queue owns c from here   */
+/* The same, but only while a window is open: otherwise frees c, returns 0. */
+int      qv_post_open(qv_cmd *c);
+/* Drops the guests and the calls still queued: their window is over. */
+void     qv_drop_guests(void);
 qv_cmd  *qv_drain(void);      /* window side: all queued so far, in order */
 void     qv_begin(void);      /* window side: a window is about to exist  */
 void     qv_attach(void *window); /* window side: the loop is up          */
@@ -228,6 +237,8 @@ int qv_win_run(const uint16_t *title);
 int qv_win_available(void);
 /* Whether this system has a notification area to put an icon in. */
 int qv_win_has_tray(void);
+/* Whether this window lends tabs and runs calls. */
+int qv_win_has_guests(void);
 
 /* Checks the parts that need no window. Null if all is well. */
 const char *qv_selftest(void);

@@ -2,6 +2,8 @@
 
 package qui
 
+import "unsafe"
+
 // The door of a program with no window: built for a system the window
 // does not exist for, without cgo, or for Linux with the quevu_nogui
 // tag.
@@ -9,6 +11,13 @@ package qui
 
 func uiAvailable() bool { return false }
 func uiHasTray() bool   { return false }
+
+func uiHasGuests() bool { return false }
+
+// uiHostAdd says there is no place to lend, and uiCall nowhere to run.
+func uiHostAdd(string, int32, unsafe.Pointer) uint32       { return 0 }
+func uiCall(uint32, unsafe.Pointer, unsafe.Pointer) uint32 { return 0 }
+func uiDropGuests()                                        {}
 
 // uiRun returns the code of a system with no visual part.
 func uiRun(string) int32 { return -1 }

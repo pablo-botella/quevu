@@ -1,9 +1,10 @@
 // Package qui is the quevu window: a row of tabs the application fills as
 // it sees fit, a menu that is the application's, and nothing else.
 //
-// A tab is one of two kinds. A source tab shows a log in a pseudo-console.
-// A control tab shows a table of controls: each row has a light, a name,
-// the text of its state and the buttons of its verbs. The application
+// A tab is one of three kinds. A source tab shows a log in a
+// pseudo-console. A control tab shows a table of controls: each row has a
+// light, a name, the text of its state and the buttons of its verbs. A
+// host tab is lent to a component that fills it on its own. The application
 // opens and closes tabs whenever it wants, names them and says where each
 // goes by its weight.
 //
@@ -116,6 +117,8 @@ const (
 	evConsoleFind    = 9
 	evControlVerb    = 10
 	evTabVerb        = 11
+	evHostEnd        = 12
+	evCallEnd        = 13
 )
 
 // uiVerb is a verb on its way to the window.

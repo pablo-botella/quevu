@@ -26,7 +26,9 @@
  *   quevu_ui_run is running, and never waits for the window. What is
  *   asked for before quevu_ui_run is on the window when it first shows.
  * - Nothing calls back into the host. What the user does is read with
- *   quevu_ui_next_event, from a thread of the host's choosing.
+ *   quevu_ui_next_event, from a thread of the host's choosing. The one
+ *   exception is C that the host hands over to be run on the thread of
+ *   the window: the functions of a guest and those of quevu_ui_call.
  * - Strings are NUL-terminated UTF-8 and are copied before the call
  *   returns. So is chunk data, and so are the labels of verbs.
  * - Identifiers are never zero and never repeat: a tab, a control and a
@@ -37,12 +39,14 @@
 
 #include <stdint.h>
 
+#include "quevu_guest.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Version of this interface, as returned by quevu_ui_abi. */
-#define QUEVU_UI_ABI 6u
+#define QUEVU_UI_ABI 7u
 
 /* Operations of a feed: what a console asks for and what it is given. */
 #define QUEVU_OP_LIVE   1u /* new chunks, while the console follows      */
@@ -132,6 +136,9 @@ extern "C" {
                                     /* allowed by the user; seq: from              */
 #define QUEVU_EV_CONTROL_VERB   10u /* id: control; op: verb pressed               */
 #define QUEVU_EV_TAB_VERB       11u /* id: control tab; op: verb pressed           */
+#define QUEVU_EV_HOST_END       12u /* id: host tab; op 1: its guest could not be  */
+                                    /* created, and n says why                     */
+#define QUEVU_EV_CALL_END       13u /* id: call; op 1: it ran; 0: it never will    */
 
 /* A chunk of output: one line of a console. */
 typedef struct quevu_ui_chunk {
@@ -194,6 +201,32 @@ uint32_t quevu_ui_console_add(const char *title, int32_t weight);
 
 /* Opens a tab with a table of controls and returns its identifier. */
 uint32_t quevu_ui_controls_add(const char *title, int32_t weight);
+
+/*
+ * Opens a tab lent to a guest and returns its identifier, or 0 if this
+ * window lends none, or does not take a guest of that version. The table
+ * is copied. See quevu_guest.h for what the two say to each other.
+ *
+ * When the tab is over, by whatever cause, QUEVU_EV_HOST_END says so: no
+ * function of the guest runs after it. A window that ends without having
+ * opened it sends nothing.
+ */
+uint32_t quevu_ui_host_add(const char *title, int32_t weight, const quevu_guest *guest);
+
+/*
+ * Runs a function on the thread of the window. Returns the identifier of
+ * the call, or 0 if there is no window open: then the function never
+ * runs. Calls, and the creation of guests, run one at a time and in
+ * order, after the commands queued before them.
+ *
+ * With a tab, the function runs only if the guest of that tab is there,
+ * and the tab does not go while it runs. With 0 it belongs to nobody.
+ *
+ * QUEVU_EV_CALL_END says that the call is over. If the window ends first,
+ * the call was dropped and nothing is sent. Asking to quit while a call
+ * runs waits for it to return.
+ */
+uint32_t quevu_ui_call(uint32_t tab, quevu_call fn, void *ctx);
 
 /* Changes the name of a tab. */
 void quevu_ui_tab_title(uint32_t tab, const char *title);

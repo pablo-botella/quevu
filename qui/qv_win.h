@@ -19,6 +19,8 @@
 #define WM_QV_STATE (WM_APP + 2)
 /* Something happened to the icon in the notification area. */
 #define WM_QV_TRAY (WM_APP + 3)
+/* A guest waits to be created, or a call to be run. */
+#define WM_QV_JOB (WM_APP + 4)
 
 /* Scales a length given for 96 dpi to the dpi of a window. */
 static inline int qv_scale(int v, UINT dpi)

@@ -31,8 +31,12 @@ type Window struct {
 	stats    time.Duration
 	format   func([]qkernel.WriterStats) string
 	budget   int
+	hosts    map[uint32]*HostTab
+	calls    map[uint32]chan bool
+	ended    bool // nothing runs on the window any more
 
-	done chan struct{}
+	done chan struct{} // the window is gone
+	over chan struct{} // and everything it had to say has been read
 	wg   sync.WaitGroup
 }
 
@@ -49,7 +53,10 @@ func NewWindow(title string) *Window {
 		verbIDs:  make(map[string]uint32),
 		stats:    time.Second,
 		format:   formatStats,
+		hosts:    make(map[uint32]*HostTab),
+		calls:    make(map[uint32]chan bool),
 		done:     make(chan struct{}),
+		over:     make(chan struct{}),
 	}
 	// The window has no word of its own: it is handed the ones of this
 	// package, which the application may change.
@@ -186,6 +193,13 @@ func (w *Window) Run() error {
 		t.stop()
 	}
 	w.wg.Wait()
+	err := runError(code)
+	w.finish(err)
+	return err
+}
+
+// runError is what Run returns for the code the window ended with.
+func runError(code int32) error {
 	switch code {
 	case 0:
 		return nil
@@ -285,6 +299,10 @@ func (w *Window) events() {
 			if fn != nil {
 				go fn()
 			}
+		case evHostEnd:
+			w.hostEnded(ev)
+		case evCallEnd:
+			w.callEnded(ev)
 		case evClose:
 			w.mu.Lock()
 			fn := w.onClose

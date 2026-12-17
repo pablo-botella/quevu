@@ -5,7 +5,7 @@ package qui
 /*
 #cgo CFLAGS: -Wall
 #cgo windows CFLAGS: -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
-#cgo windows LDFLAGS: -lcomctl32 -lshell32 -lgdi32 -luser32 -lkernel32
+#cgo windows LDFLAGS: -lcomctl32 -lole32 -lshell32 -lgdi32 -luser32 -lkernel32
 #cgo linux pkg-config: gtk+-3.0
 #cgo linux CFLAGS: -Wno-deprecated-declarations
 #cgo linux LDFLAGS: -ldl -lpthread
@@ -34,6 +34,24 @@ func uiAvailable() bool { return C.qv_win_available() != 0 }
 
 // uiHasTray says whether this system has a notification area.
 func uiHasTray() bool { return C.qv_win_has_tray() != 0 }
+
+// uiHasGuests says whether the window lends tabs and runs calls.
+func uiHasGuests() bool { return C.qv_win_has_guests() != 0 }
+
+// uiHostAdd opens a tab for a guest: a quevu_guest in C memory.
+func uiHostAdd(title string, weight int32, guest unsafe.Pointer) uint32 {
+	t := C.CString(title)
+	defer C.free(unsafe.Pointer(t))
+	return uint32(C.quevu_ui_host_add(t, C.int32_t(weight), (*C.quevu_guest)(guest)))
+}
+
+// uiCall queues a quevu_call for the thread of the window, or returns 0.
+func uiCall(tab uint32, fn, ctx unsafe.Pointer) uint32 {
+	return uint32(C.quevu_ui_call(C.uint32_t(tab), C.quevu_call(fn), ctx))
+}
+
+// uiDropGuests forgets the guests and the calls no window will run.
+func uiDropGuests() { C.qv_drop_guests() }
 
 func uiRun(title string) int32 {
 	t := C.CString(title)

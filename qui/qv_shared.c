@@ -44,10 +44,10 @@ uint32_t qv_new_id(void)
     return qv_port_next_id();
 }
 
-void qv_post(qv_cmd *c)
+/* Puts a command at the end of the queue. Under QV_LOCK_CMD. */
+static void enqueue(qv_cmd *c)
 {
     c->next = NULL;
-    qv_port_lock(QV_LOCK_CMD);
     if (cmd_tail)
         cmd_tail->next = c;
     else
@@ -56,7 +56,54 @@ void qv_post(qv_cmd *c)
     /* Commands posted before the loop starts wait for it. */
     if (waker)
         qv_port_wake(waker);
+}
+
+void qv_post(qv_cmd *c)
+{
+    qv_port_lock(QV_LOCK_CMD);
+    enqueue(c);
     qv_port_unlock(QV_LOCK_CMD);
+}
+
+int qv_post_open(qv_cmd *c)
+{
+    int open;
+    qv_port_lock(QV_LOCK_CMD);
+    open = waker != NULL;
+    if (open)
+        enqueue(c);
+    qv_port_unlock(QV_LOCK_CMD);
+    if (!open)
+        qv_cmd_free(c);
+    return open;
+}
+
+void qv_drop_guests(void)
+{
+    qv_cmd *c, *next, *dropped = NULL;
+
+    qv_port_lock(QV_LOCK_CMD);
+    c = cmd_head;
+    cmd_head = cmd_tail = NULL;
+    for (; c; c = next) {
+        next = c->next;
+        if (c->kind == QV_HOST_ADD || c->kind == QV_CALL) {
+            c->next = dropped;
+            dropped = c;
+            continue;
+        }
+        c->next = NULL;
+        if (cmd_tail)
+            cmd_tail->next = c;
+        else
+            cmd_head = c;
+        cmd_tail = c;
+    }
+    qv_port_unlock(QV_LOCK_CMD);
+    for (; dropped; dropped = next) {
+        next = dropped->next;
+        qv_cmd_free(dropped);
+    }
 }
 
 qv_cmd *qv_drain(void)
@@ -331,6 +378,39 @@ uint32_t quevu_ui_console_add(const char *title, int32_t weight)
 uint32_t quevu_ui_controls_add(const char *title, int32_t weight)
 {
     return tab_add(QV_CONTROLS_ADD, title, weight);
+}
+
+uint32_t quevu_ui_host_add(const char *title, int32_t weight, const quevu_guest *guest)
+{
+    qv_cmd  *c;
+    uint32_t id;
+
+    if (!qv_win_has_guests() || !guest || guest->size < sizeof *guest || !guest->destroy)
+        return 0;
+    c = qv_cmd_new(QV_HOST_ADD);
+    id = qv_new_id();
+    c->id = id;
+    c->text = qv_utf8_to_wide(title);
+    c->weight = weight;
+    c->guest = *guest;
+    qv_post(c);
+    return id;
+}
+
+uint32_t quevu_ui_call(uint32_t tab, quevu_call fn, void *ctx)
+{
+    qv_cmd  *c;
+    uint32_t id;
+
+    if (!qv_win_has_guests() || !fn)
+        return 0;
+    c = qv_cmd_new(QV_CALL);
+    id = qv_new_id();
+    c->id = id;
+    c->tab = tab;
+    c->fn = fn;
+    c->ctx = ctx;
+    return qv_post_open(c) ? id : 0;
 }
 
 void quevu_ui_tab_title(uint32_t tab, const char *title)

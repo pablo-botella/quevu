@@ -39,6 +39,8 @@ extern qv_gtk_table qv_g;
 
 /* Connects a handler to a signal of an object. */
 #define QV_SIGNAL(obj, name, fn, data) G(g_signal_connect_data)((obj), (name), G_CALLBACK(fn), (data), NULL, (GConnectFlags)0)
+/* The same, to hear of it once the object has done what it does. */
+#define QV_SIGNAL_AFTER(obj, name, fn, data) G(g_signal_connect_data)((obj), (name), G_CALLBACK(fn), (data), NULL, G_CONNECT_AFTER)
 
 /* Loads GTK if it has not been. Returns 1 if every function was found. */
 int qv_gtk_load(void);

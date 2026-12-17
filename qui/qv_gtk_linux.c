@@ -6,12 +6,14 @@
  * One window with a row of tabs, and nothing else of its own. Every tab
  * is opened by the host, which gives it its name and its weight, and is a
  * whole page: what it shows and, under it, a bar with its tools and its
- * status. There are two kinds:
+ * status. There are three kinds:
  *
  * - a source tab holds a pseudo-console over a log, with the search and
  *   the button that holds the view;
  * - a control tab holds a table of controls, each with a light, a name,
- *   the text of its state and the buttons of its verbs.
+ *   the text of its state and the buttons of its verbs;
+ * - a host tab is lent to a guest, which fills the whole page with what it
+ *   likes. See quevu_guest.h.
  *
  * The menu bar is the host's too. The window has no word of any language
  * and decides nothing: what the user does leaves as an event, and the
@@ -189,6 +191,29 @@ typedef struct controls {
     qv_verbs   verbs;
 } controls;
 
+/* What a host tab holds: somebody else's code, and what it was told. */
+typedef struct host {
+    quevu_guest g;
+    quevu_site  site;
+    GtkWidget  *notebook;
+    int         alive;   /* created, and not destroyed yet */
+    int         failed, code;
+    int         w, h, visible;
+} host;
+
+/*
+ * Something that may run a main loop of its own: the creation of a guest,
+ * or a function of the host. They wait here and run one at a time, never
+ * in the middle of a command.
+ */
+typedef struct job {
+    struct job *next;
+    uint32_t    id;
+    uint32_t    tab; /* the host tab it belongs to; 0: none */
+    quevu_call  fn;  /* null: create the guest of the tab   */
+    void       *ctx;
+} job;
+
 typedef struct tab {
     uint32_t   id;
     char      *title;
@@ -199,6 +224,7 @@ typedef struct tab {
     int        is_source;
     source     s;
     controls   c;
+    host      *guest; /* what a host tab holds; null on the other kinds   */
 } tab;
 
 /* An entry of one of the host's menus. */
@@ -219,6 +245,11 @@ typedef struct app {
     int        menus_dirty;
     int        syncing;   /* the row of tabs is being set from here      */
     uint32_t   popup_tab; /* the tab whose menu is open                  */
+    job       *jobs;
+    int        busy;       /* a job is running...                        */
+    uint32_t   busy_tab;   /* ...for this tab, which stays until it ends */
+    int        tab_closes; /* and goes then                              */
+    int        quits;      /* as the window does                         */
     int        gone;
 } app;
 
@@ -260,9 +291,32 @@ static qv_table *table_of(app *a, uint32_t control)
 {
     size_t i;
     for (i = 0; i < a->ntabs; i++)
-        if (!a->tabs[i].is_source && qv_table_has(a->tabs[i].c.table, control))
+        if (!a->tabs[i].is_source && !a->tabs[i].guest && qv_table_has(a->tabs[i].c.table, control))
             return a->tabs[i].c.table;
     return NULL;
+}
+
+/* The guest of the tab at a position, if there is one and it is there. */
+static host *guest_at(app *a, int i)
+{
+    if (i < 0 || (size_t)i >= a->ntabs || !a->tabs[i].guest || !a->tabs[i].guest->alive)
+        return NULL;
+    return a->tabs[i].guest;
+}
+
+/* Hands the keyboard to the guest in front, if that is what is there. */
+static void focus_guest(app *a)
+{
+    host *g = guest_at(a, current(a));
+    if (g && g->g.focus)
+        g->g.focus(g->g.ctx, QUEVU_FOCUS_DIRECT);
+}
+
+/* Whether the keyboard is in something on the page of a tab. */
+static int keyboard_in(const app *a, int i)
+{
+    GtkWidget *f = G(gtk_window_get_focus)((GtkWindow *)a->window);
+    return f && i >= 0 && G(gtk_widget_is_ancestor)(f, a->tabs[i].page);
 }
 
 static void show(GtkWidget *w, int visible)
@@ -301,6 +355,20 @@ static void sync_front(app *a)
     a->syncing = 0;
 }
 
+/* Every guest knows whether its tab is the one in front. */
+static void show_guests(app *a)
+{
+    int cur = current(a), i;
+    for (i = 0; (size_t)i < a->ntabs; i++) {
+        host *g = guest_at(a, i);
+        if (g && g->visible != (i == cur)) {
+            g->visible = i == cur;
+            if (g->g.show)
+                g->g.show(g->g.ctx, g->visible);
+        }
+    }
+}
+
 /*
  * Brings the status strip of a tab up to date. Each tab has its own, so
  * it is kept right whether the tab is in front or not.
@@ -316,6 +384,8 @@ static void refresh_strip(app *a, int i)
     if (i < 0 || (size_t)i >= a->ntabs)
         return;
     t = &a->tabs[i];
+    if (t->guest)
+        return;
     if (!t->is_source) {
         /* A table of controls says only what the host has to say. */
         G(gtk_label_set_text)((GtkLabel *)t->c.strip, cs(t->note));
@@ -385,6 +455,7 @@ void qv_gtk_state_changed(uint32_t tab)
 static void show_current(app *a)
 {
     int cur = current(a);
+    show_guests(a);
     if (cur < 0)
         return;
     if (a->tabs[cur].unseen) {
@@ -735,7 +806,7 @@ static void on_tab_verb(GtkWidget *button, gpointer data)
     uint32_t tab_id = (uint32_t)GPOINTER_TO_UINT(G(g_object_get_data)((GObject *)button, "qv-tab"));
     uint32_t k = (uint32_t)GPOINTER_TO_UINT(G(g_object_get_data)((GObject *)button, "qv-verb"));
     int      i = tab_index(a, tab_id);
-    if (i >= 0 && !a->tabs[i].is_source && k < a->tabs[i].c.verbs.n)
+    if (i >= 0 && !a->tabs[i].is_source && !a->tabs[i].guest && k < a->tabs[i].c.verbs.n)
         qv_emit(QUEVU_EV_TAB_VERB, tab_id, a->tabs[i].c.verbs.v[k].id, 0, 0);
 }
 
@@ -925,9 +996,214 @@ static void add_controls(app *a, uint32_t id, char *title, int32_t weight)
     insert_tab(a, t);
 }
 
+/* ---- guests and calls ---- */
+
+static void tab_remove(app *a, uint32_t id);
+static void quit(app *a);
+
+/* A guest whose keys do not pass through here gives the keyboard back. */
+static void guest_leaves(void *p, int32_t backward)
+{
+    const host *g = p;
+    (void)backward; /* the row of tabs is both before and after the page */
+    G(gtk_widget_grab_focus)(g->notebook);
+}
+
+static void add_job(app *a, uint32_t id, uint32_t tab_id, quevu_call fn, void *ctx)
+{
+    job *j = qv_alloc(sizeof *j), **last = &a->jobs;
+    j->id = id;
+    j->tab = tab_id;
+    j->fn = fn;
+    j->ctx = ctx;
+    while (*last)
+        last = &(*last)->next;
+    *last = j;
+}
+
+/* Tells a guest how much place it has, if that changed. */
+static void size_guest(app *a, int i)
+{
+    host *g = guest_at(a, i);
+    int   w, h;
+    if (!g)
+        return;
+    w = G(gtk_widget_get_allocated_width)(a->tabs[i].page);
+    h = G(gtk_widget_get_allocated_height)(a->tabs[i].page);
+    if (w == g->w && h == g->h)
+        return;
+    g->w = w;
+    g->h = h;
+    if (g->g.resize)
+        g->g.resize(g->g.ctx, w, h);
+}
+
+static void on_guest_size(GtkWidget *page, GdkRectangle *place, gpointer data)
+{
+    app *a = data;
+    (void)place;
+    if (!a->gone)
+        size_guest(a, tab_index(a, (uint32_t)GPOINTER_TO_UINT(G(g_object_get_data)((GObject *)page, "qv-tab"))));
+}
+
+static void add_host(app *a, uint32_t id, char *title, int32_t weight, const quevu_guest *guest)
+{
+    tab   t;
+    host *g = qv_alloc(sizeof *g);
+
+    memset(&t, 0, sizeof t);
+    g->g = *guest;
+    g->notebook = a->notebook;
+    t.id = id;
+    t.title = title;
+    t.weight = weight;
+    t.guest = g;
+    /* It holds one widget, the container of the guest, and gives it all. */
+    t.page = G(gtk_event_box_new)();
+    G(g_object_set_data)((GObject *)t.page, "qv-tab", GUINT_TO_POINTER(id));
+    QV_SIGNAL_AFTER(t.page, "size-allocate", on_guest_size, a);
+    insert_tab(a, t);
+    add_job(a, 0, id, NULL, NULL);
+}
+
+/* The last thing a guest hears. Its widgets are still there. */
+static void end_guest(host *g)
+{
+    if (!g->alive)
+        return;
+    g->alive = 0;
+    if (g->g.destroy)
+        g->g.destroy(g->g.ctx);
+}
+
+/* Tells the host of the window that nothing of a guest runs any more. */
+static void emit_end(const tab *t)
+{
+    if (t->guest)
+        qv_emit(QUEVU_EV_HOST_END, t->id, t->guest->failed != 0, (uint32_t)t->guest->code, 0);
+}
+
+static gboolean on_job(gpointer data);
+
+/*
+ * Runs the job that has waited longest. While it runs the window may be
+ * alive, inside a main loop of the job: commands are applied as they come,
+ * but for the two that would pull the floor from under it. Those are
+ * noted, and done here when it returns.
+ */
+static void run_job(app *a)
+{
+    job     *j = a->jobs;
+    int      i, ran = 0;
+    uint32_t tab_id;
+
+    if (a->busy || !j)
+        return;
+    a->jobs = j->next;
+    a->busy = 1;
+    a->busy_tab = tab_id = j->tab;
+
+    i = tab_id ? tab_index(a, tab_id) : -1;
+    if (!j->fn) {
+        host *g = i >= 0 ? a->tabs[i].guest : NULL;
+        if (g) {
+            /* The toolkit does the fonts and the scale by itself. */
+            g->site.size = sizeof g->site;
+            g->site.parent = a->tabs[i].page;
+            g->site.window = a->window;
+            g->site.host = g;
+            g->site.leave = guest_leaves;
+            g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
+            g->failed = g->code != 0;
+            g->alive = !g->failed;
+            if (g->failed)
+                a->tab_closes = 1;
+        }
+    } else {
+        ran = !tab_id || guest_at(a, i) != NULL;
+        if (ran)
+            j->fn(j->ctx, a->window);
+        qv_emit(QUEVU_EV_CALL_END, j->id, (uint32_t)ran, 0, 0);
+    }
+    a->busy = 0;
+    a->busy_tab = 0;
+    if (a->quits) {
+        free(j);
+        quit(a);
+        return;
+    }
+    if (a->tab_closes) {
+        a->tab_closes = 0;
+        tab_remove(a, tab_id);
+    } else if (!j->fn && (i = tab_index(a, tab_id)) >= 0) {
+        /* The guest is in: it learns where it stands. */
+        a->tabs[i].guest->w = a->tabs[i].guest->h = -1;
+        size_guest(a, i);
+        show_current(a);
+        if (i == current(a))
+            focus_guest(a);
+    }
+    free(j);
+    if (a->jobs)
+        G(g_idle_add)(on_job, NULL);
+}
+
+static gboolean on_job(gpointer data)
+{
+    (void)data;
+    if (the_app && !the_app->gone)
+        run_job(the_app);
+    return FALSE;
+}
+
+/*
+ * Offers a key to the guest in front, if the keyboard is inside it.
+ * Returns 1 if it is used up.
+ */
+static int guest_key(app *a, const GdkEventKey *ev)
+{
+    int      i = current(a);
+    host    *g = guest_at(a, i);
+    uint32_t key = 0, mods = 0;
+
+    if (!g || !g->g.key || !keyboard_in(a, i))
+        return 0;
+    if (ev->state & GDK_SHIFT_MASK)
+        mods |= QUEVU_MOD_SHIFT;
+    if (ev->state & GDK_CONTROL_MASK)
+        mods |= QUEVU_MOD_CTRL;
+    if (ev->state & GDK_MOD1_MASK)
+        mods |= QUEVU_MOD_ALT;
+    switch (ev->keyval) {
+    case GDK_KEY_Return:
+    case GDK_KEY_KP_Enter:
+        key = QUEVU_KEY_ENTER;
+        break;
+    case GDK_KEY_Escape:
+        key = QUEVU_KEY_ESCAPE;
+        break;
+    case GDK_KEY_Tab:
+    case GDK_KEY_ISO_Left_Tab:
+        key = QUEVU_KEY_TAB;
+        break;
+    case GDK_KEY_F3:
+        key = QUEVU_KEY_F3;
+        break;
+    case GDK_KEY_f:
+    case GDK_KEY_F:
+        if (mods & QUEVU_MOD_CTRL)
+            key = QUEVU_KEY_FIND;
+        break;
+    default:
+        break;
+    }
+    return key && g->g.key(g->g.ctx, key, mods) != 0;
+}
+
 /* Frees what a tab owns besides its widgets. */
 static void free_tab(tab *t)
 {
+    free(t->guest);
     free(t->title);
     free(t->note);
     free(t->s.find_status);
@@ -947,7 +1223,7 @@ static void tab_verbs(app *a, qv_cmd *c)
     controls *ct;
     uint32_t  k;
 
-    if (i < 0 || a->tabs[i].is_source)
+    if (i < 0 || a->tabs[i].is_source || a->tabs[i].guest)
         return;
     ct = &a->tabs[i].c;
     if (!qv_verbs_equal(&ct->verbs, &c->verbs)) {
@@ -973,11 +1249,19 @@ static void tab_verbs(app *a, qv_cmd *c)
 
 static void tab_remove(app *a, uint32_t id)
 {
-    int i = tab_index(a, id);
+    int i = tab_index(a, id), had_keyboard;
     tab gone;
 
     if (i < 0)
         return;
+    if (a->busy && a->busy_tab == id) {
+        /* Something of its guest is running: when it returns. */
+        a->tab_closes = 1;
+        return;
+    }
+    had_keyboard = a->tabs[i].guest && keyboard_in(a, i);
+    if (a->tabs[i].guest)
+        end_guest(a->tabs[i].guest);
     gone = a->tabs[i];
     memmove(&a->tabs[i], &a->tabs[i + 1], (a->ntabs - (size_t)i - 1) * sizeof *a->tabs);
     a->ntabs--;
@@ -990,9 +1274,26 @@ static void tab_remove(app *a, uint32_t id)
     a->syncing = 1;
     G(gtk_notebook_remove_page)((GtkNotebook *)a->notebook, i);
     a->syncing = 0;
+    emit_end(&gone);
     free_tab(&gone);
     sync_front(a);
     show_current(a);
+    if (had_keyboard) {
+        /* The keyboard does not stay on something that is gone. */
+        source *s = source_at(a, current(a));
+        if (guest_at(a, current(a)))
+            focus_guest(a);
+        else
+            G(gtk_widget_grab_focus)(s ? qv_view_focus(s->view) : a->notebook);
+    }
+}
+
+static gboolean on_front(gpointer data)
+{
+    (void)data;
+    if (the_app && !the_app->gone)
+        focus_guest(the_app);
+    return FALSE;
 }
 
 /* The user chose a tab in the row. */
@@ -1009,6 +1310,9 @@ static void on_switch_page(GtkNotebook *notebook, GtkWidget *page, guint index, 
     show_current(a);
     if ((s = source_at(a, (int)index)) != NULL)
         G(gtk_widget_grab_focus)(qv_view_focus(s->view));
+    else
+        /* The page is not on the screen yet: when it is. */
+        G(g_idle_add)(on_front, NULL);
 }
 
 /* ---- menus ---- */
@@ -1163,6 +1467,19 @@ static void apply_texts(app *a)
     }
 }
 
+/* The window goes, and the loop with it. */
+static void quit(app *a)
+{
+    size_t i;
+    for (i = 0; i < a->ntabs; i++)
+        if (a->tabs[i].guest)
+            end_guest(a->tabs[i].guest);
+    a->gone = 1;
+    G(gtk_widget_destroy)(a->window);
+    for (i = 0; i < a->ntabs; i++)
+        emit_end(&a->tabs[i]);
+}
+
 /* Does what a command says. Returns 1 if the window is gone with it. */
 static int apply(app *a, qv_cmd *c)
 {
@@ -1189,6 +1506,7 @@ static int apply(app *a, qv_cmd *c)
             a->front = c->id;
             sync_front(a);
             show_current(a);
+            focus_guest(a);
         }
         break;
     case QV_TAB_REMOVE:
@@ -1205,7 +1523,7 @@ static int apply(app *a, qv_cmd *c)
         break;
     case QV_CONTROL_ADD:
         i = tab_index(a, c->tab);
-        if (i >= 0 && !a->tabs[i].is_source)
+        if (i >= 0 && !a->tabs[i].is_source && !a->tabs[i].guest)
             qv_table_add(a->tabs[i].c.table, c->id, take_text(c));
         break;
     case QV_CONTROL_STATE:
@@ -1290,10 +1608,19 @@ static int apply(app *a, qv_cmd *c)
             G(gtk_widget_hide)(a->window);
         }
         break;
+    case QV_HOST_ADD:
+        add_host(a, c->id, take_text(c), c->weight, &c->guest);
+        break;
+    case QV_CALL:
+        add_job(a, c->id, c->tab, c->fn, c->ctx);
+        break;
     case QV_QUIT:
-        /* The window goes, and the loop with it. */
-        a->gone = 1;
-        G(gtk_widget_destroy)(a->window);
+        if (a->busy) {
+            /* Something runs on top of this window: when it returns. */
+            a->quits = 1;
+            break;
+        }
+        quit(a);
         return 1;
     default:
         break;
@@ -1321,6 +1648,8 @@ static int drain(app *a, int starting)
     }
     if (!gone && a->menus_dirty)
         rebuild_menus(a);
+    if (!gone && a->jobs && !a->busy)
+        G(g_idle_add)(on_job, NULL);
     return gone;
 }
 
@@ -1376,6 +1705,11 @@ static gboolean on_window_key(GtkWidget *window, GdkEventKey *ev, gpointer data)
     int  id = 0;
 
     (void)window;
+    if (guest_key(a, ev))
+        return TRUE;
+    /* A guest that did not want it may still have a use for it inside. */
+    if (current(a) >= 0 && a->tabs[current(a)].guest)
+        return FALSE;
     if (ev->keyval == GDK_KEY_F3)
         id = shift ? ID_FIND_NEWER : ID_FIND_OLDER;
     else if (ctrl && (ev->keyval == GDK_KEY_f || ev->keyval == GDK_KEY_F))
@@ -1454,6 +1788,11 @@ int qv_win_run(const uint16_t *title)
     for (i = 0; i < a->ntabs; i++)
         free_tab(&a->tabs[i]);
     free(a->tabs);
+    while (a->jobs) {
+        job *next = a->jobs->next;
+        free(a->jobs);
+        a->jobs = next;
+    }
     for (i = 0; i < a->nitems; i++)
         free(a->items[i].label);
     free(a->items);

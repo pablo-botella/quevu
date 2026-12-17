@@ -37,6 +37,7 @@
     X(gtk_entry_new) \
     X(gtk_entry_set_placeholder_text) \
     X(gtk_entry_set_width_chars) \
+    X(gtk_event_box_new) \
     X(gtk_get_current_event_state) \
     X(gtk_grid_attach) \
     X(gtk_grid_new) \
@@ -75,6 +76,7 @@
     X(gtk_widget_grab_focus) \
     X(gtk_widget_has_focus) \
     X(gtk_widget_hide) \
+    X(gtk_widget_is_ancestor) \
     X(gtk_widget_queue_draw) \
     X(gtk_widget_set_can_focus) \
     X(gtk_widget_set_halign) \
@@ -89,6 +91,7 @@
     X(gtk_widget_set_vexpand) \
     X(gtk_widget_show) \
     X(gtk_widget_show_all) \
+    X(gtk_window_get_focus) \
     X(gtk_window_new) \
     X(gtk_window_present) \
     X(gtk_window_set_default_size) \

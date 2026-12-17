@@ -891,6 +891,9 @@ of the desktop it is on. What it does is the same, but for this:
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone.
+- **Tabs lent to a component, and `Call`, have not been tried on
+  macOS.** They are written, but nobody has built or run them there yet.
+  On Linux the tabs have been run with a component; `Call` has not.
 - **On macOS the menus are on the bar across the top of the screen**,
   after the menu the system names after the program. That bar holds only
   menus: an entry put straight on the bar opens a menu with that one
@@ -971,6 +974,43 @@ already there.
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds
 the source goes on, and the same source can be opened again.
+
+### A tab lent to a component
+
+A component with native code of its own (a page of the web, a form) can
+have a tab to itself. The window lends the place and knows nothing about
+what is inside. An application does not do this by itself: it uses the
+component, and the component calls
+
+```go
+tab := w.OpenHost("Docs", guest, qui.Weight(10)) // guest: a *quevu_guest, in C memory
+<-tab.Done()     // over, whatever the cause: what the guest used can be freed
+err := tab.Err() // nil, or why it could not be created
+
+err := w.Call(fn, ctx)   // runs a C function on the thread of the window, and waits
+err := tab.Call(fn, ctx) // the same, only while the guest of the tab is there
+<-w.Done()               // the window is over, or could not be opened
+```
+
+What the two say to each other is in `quevu_guest.h`, which a component
+copies into its own package: the functions of a guest (`create`,
+`resize`, `show`, `focus`, `key`, `style`, `destroy`) and the place it
+is given. The rules that matter:
+
+- Everything of a guest runs on the thread of the window. Only `create`
+  and what is run with `Call` may run a message loop of their own, as a
+  native file dialog does. The window goes on working under it.
+- Guests are created, and calls run, one at a time and in order. Closing
+  a tab while something of its guest runs, and `Quit` while anything
+  does, wait for it to return.
+- `Call` and the functions of a guest do not mix: calling `Call` from the
+  thread of the window waits forever.
+- On Windows COM is started on that thread, single-threaded, before the
+  first guest or call. A program that uses neither does not pay for it.
+
+In a build without cgo there are no tabs to lend. There `OpenHost`
+returns a tab that is already over, and `Call` an error: both are
+`qui.ErrNoGuests`.
 
 ### Controls
 
