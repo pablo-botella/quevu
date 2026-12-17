@@ -876,7 +876,7 @@ serves a desktop and a server with no display.
 |---|---|
 | Windows | Tested: used every day, and driven by the tests of the package |
 | Linux | Tried by hand on one desktop (Xfce on X11). Not tried on Wayland |
-| macOS | **Pending to test on a Mac.** So far it has only been built and used by the automated run of the repository, on a machine with an Apple processor: nobody has sat in front of it |
+| macOS | **Pending to test on a Mac.** So far it has only been built and used by the automated runs of this repository, `quevu-webview` and `quevu-dlg`, on a machine with an Apple processor: nobody has sat in front of it |
 
 ### What differs between systems
 
@@ -1200,7 +1200,8 @@ uses `quevu-dlg`, or shows a page of its own in a tab with `quevu-webview`.
   of its own for the life of the window: that is how the window sees that
   the buttons of a control did not change.
 - **Not here yet:** 32-bit builds, and the icon in the notification
-  area outside Windows. On Linux the window is tried by hand; on macOS a
-  workflow of the repository (`.github/workflows/macos.yml`) builds it,
-  uses the demo with clicks and keys and keeps pictures of each step.
-  Only the Windows one has a test that drives it.
+  area outside Windows. On Linux the window is tried by hand. On macOS the
+  workflow of the repository (`.github/workflows/macos.yml`) builds it and
+  runs the tests that need no window; the window itself is driven by the
+  tests of `quevu-webview` and `quevu-dlg`, which run on a Mac too. The
+  windows of Windows and Android have tests of their own that drive them.
