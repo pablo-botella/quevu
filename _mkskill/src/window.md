@@ -119,10 +119,9 @@ of the desktop it is on. What it does is the same, but for this:
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone.
-- **Tabs lent to a component** have been run on the three systems, on
-  macOS only by the automated run of `quevu-webview`. `Call` and what a
-  guest sends with `emit` have been run on Windows and Linux; on macOS
-  they are only built.
+- **Tabs lent to a component**, `Call` and what a guest sends with `emit`
+  have been run on the three systems, on macOS only by the automated runs
+  of `quevu-webview` and `quevu-dlg`.
 - **On macOS the menus are on the bar across the top of the screen**,
   after the menu the system names after the program. That bar holds only
   menus: an entry put straight on the bar opens a menu with that one
@@ -131,6 +130,8 @@ of the desktop it is on. What it does is the same, but for this:
 - **On macOS the keys of the console go with Command**, as everywhere
   there: Command+C copies, Command+A selects everything and Command+F
   goes to the search box. F3 and Shift+F3 are the same on the three.
+  Command+Q and Command+W are the red button: they ask `OnClose`, or exit.
+  Command+M puts the window in the Dock and Command+H hides the program.
 
 ### The window
 
