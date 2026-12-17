@@ -4,7 +4,8 @@
  * qv_win_android.c - the window, on Android.
  *
  * The window is a screen of the application (an Activity), drawn with
- * the controls of the system by the few Java classes of android/java.
+ * the controls of the system by the few classes of android/java. The tabs
+ * it lends to others are in qv_host_android.c.
  * Everything here runs on the main thread of the process, the only one
  * that may touch a control, except where it says otherwise.
  *
@@ -13,21 +14,19 @@
  * with it. What it holds lives here and in the static part of the Java
  * side, and each new screen is filled from there.
  *
- * Not yet: searches, the history and the tabs of guests are taken from the
- * queue and not shown.
+ * Not yet: searches and the history are taken from the queue and not shown.
  */
 #include <android/log.h>
 #include <android/looper.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <jni.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "qv.h"
+#include "qv_android.h"
 
 #define TAG "quevu"
 
@@ -36,7 +35,7 @@
 #define PAGE 300
 
 /* In door_android.go. */
-extern void quevuAndroidMain(char *files, char *cache, char *zone);
+extern void quevuAndroidMain(char *files, char *cache, char *zone, char *args);
 
 typedef struct console {
     struct console *next;
@@ -46,8 +45,9 @@ typedef struct console {
 } console;
 
 /* The Java side: the class and what is called in it. */
-static JNIEnv   *env; /* of the main thread, and only for it */
-static jclass    java, jstring_class;
+JNIEnv          *qv_env;
+jclass           qv_core;
+static jclass    jstring_class;
 static jmethodID j_open, j_close, j_console_add, j_tab_title, j_tab_select, j_tab_remove, j_tab_note, j_text,
     j_refresh, j_over, j_show, j_time, j_controls_add, j_tab_verbs, j_control_add, j_control_state,
     j_control_remove, j_menu_add, j_menu_set, j_menu_remove;
@@ -66,34 +66,37 @@ static int up; /* the window exists; main thread only */
 
 /* ---- calls into Java ---- */
 
-/*
- * An exception in our own Java is a bug of ours: it is written to the log
- * and ends the program, rather than leaving half a window.
- */
-static void check(const char *where)
+void qv_java_check(const char *where)
 {
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionDescribe(env);
-        (*env)->FatalError(env, where);
+    if ((*qv_env)->ExceptionCheck(qv_env)) {
+        (*qv_env)->ExceptionDescribe(qv_env);
+        (*qv_env)->FatalError(qv_env, where);
     }
 }
 
-static jstring jtext(const uint16_t *s)
+jstring qv_java_text(const uint16_t *s)
 {
     static const uint16_t none[1] = {0};
     if (!s)
         s = none;
-    return (*env)->NewString(env, s, (jsize)qv_wlen(s));
+    return (*qv_env)->NewString(qv_env, s, (jsize)qv_wlen(s));
+}
+
+jmethodID qv_java_method(const char *name, const char *sig)
+{
+    jmethodID m = (*qv_env)->GetStaticMethodID(qv_env, qv_core, name, sig);
+    qv_java_check("quevu: its own methods");
+    return m;
 }
 
 static jobjectArray jlabels(const qv_verbs *vs)
 {
-    jobjectArray a = (*env)->NewObjectArray(env, (jsize)vs->n, jstring_class, NULL);
+    jobjectArray a = (*qv_env)->NewObjectArray(qv_env, (jsize)vs->n, jstring_class, NULL);
     uint32_t     i;
     for (i = 0; a && i < vs->n; i++) {
-        jstring s = jtext(vs->v[i].label);
-        (*env)->SetObjectArrayElement(env, a, (jsize)i, s);
-        (*env)->DeleteLocalRef(env, s);
+        jstring s = qv_java_text(vs->v[i].label);
+        (*qv_env)->SetObjectArrayElement(qv_env, a, (jsize)i, s);
+        (*qv_env)->DeleteLocalRef(qv_env, s);
     }
     return a;
 }
@@ -101,11 +104,11 @@ static jobjectArray jlabels(const qv_verbs *vs)
 /* What tells the verbs apart: the number and the attributes of each. */
 static jintArray jmarks(const qv_verbs *vs)
 {
-    jintArray a = (*env)->NewIntArray(env, (jsize)(vs->n * 2));
+    jintArray a = (*qv_env)->NewIntArray(qv_env, (jsize)(vs->n * 2));
     uint32_t  i;
     for (i = 0; a && i < vs->n; i++) {
         jint v[2] = {(jint)vs->v[i].id, (jint)vs->v[i].attrs};
-        (*env)->SetIntArrayRegion(env, a, (jsize)(i * 2), 2, v);
+        (*qv_env)->SetIntArrayRegion(qv_env, a, (jsize)(i * 2), 2, v);
     }
     return a;
 }
@@ -145,6 +148,38 @@ static void console_drop(uint32_t id)
 
 /* ---- what the host asks for ---- */
 
+int qv_window_up(void)
+{
+    return up;
+}
+
+void qv_tab_remove(uint32_t id)
+{
+    if (!qv_host_leaves(id))
+        return;
+    console_drop(id);
+    (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_remove, (jint)id);
+    qv_java_check("quevu: a tab that goes");
+    qv_host_left(id);
+}
+
+void qv_window_over(void)
+{
+    if (!qv_host_quit())
+        return;
+    (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_close);
+    qv_java_check("quevu: close");
+    qv_host_over();
+    qv_detach();
+    while (consoles)
+        console_drop(consoles->id);
+    up = 0;
+    pthread_mutex_lock(&run_lock);
+    running = 0;
+    pthread_cond_broadcast(&run_over);
+    pthread_mutex_unlock(&run_lock);
+}
+
 /* Returns 1 if the window is over. */
 static int apply(qv_cmd *c)
 {
@@ -159,25 +194,24 @@ static int apply(qv_cmd *c)
         qv_console_init(&k->m, MAX_LINES, PAGE);
         k->next = consoles;
         consoles = k;
-        (*env)->CallStaticVoidMethod(env, java, j_console_add, (jint)c->id, jtext(c->text), (jint)c->weight);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_console_add, (jint)c->id, qv_java_text(c->text), (jint)c->weight);
         r = qv_console_follow(&k->m);
         ask(k->id, &r);
         break;
     case QV_TAB_TITLE:
-        (*env)->CallStaticVoidMethod(env, java, j_tab_title, (jint)c->id, jtext(c->text));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_title, (jint)c->id, qv_java_text(c->text));
         break;
     case QV_TAB_SELECT:
-        (*env)->CallStaticVoidMethod(env, java, j_tab_select, (jint)c->id);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_select, (jint)c->id);
         break;
     case QV_TAB_REMOVE:
-        console_drop(c->id);
-        (*env)->CallStaticVoidMethod(env, java, j_tab_remove, (jint)c->id);
+        qv_tab_remove(c->id);
         break;
     case QV_TAB_NOTE:
-        (*env)->CallStaticVoidMethod(env, java, j_tab_note, (jint)c->id, jtext(c->text));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_note, (jint)c->id, qv_java_text(c->text));
         break;
     case QV_TEXT:
-        (*env)->CallStaticVoidMethod(env, java, j_text, (jint)c->id, jtext(c->text));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_text, (jint)c->id, qv_java_text(c->text));
         break;
     case QV_DELIVER:
         if ((k = find(c->id)) != NULL) {
@@ -195,38 +229,45 @@ static int apply(qv_cmd *c)
         }
         break;
     case QV_CONSOLE_TIME:
-        (*env)->CallStaticVoidMethod(env, java, j_time, (jint)c->id, (jboolean)(c->full != 0));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_time, (jint)c->id, (jboolean)(c->full != 0));
         break;
     case QV_CONTROLS_ADD:
-        (*env)->CallStaticVoidMethod(env, java, j_controls_add, (jint)c->id, jtext(c->text), (jint)c->weight);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_controls_add, (jint)c->id, qv_java_text(c->text), (jint)c->weight);
         break;
     case QV_TAB_VERBS:
-        (*env)->CallStaticVoidMethod(env, java, j_tab_verbs, (jint)c->id, jmarks(&c->verbs), jlabels(&c->verbs));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_verbs, (jint)c->id, jmarks(&c->verbs), jlabels(&c->verbs));
         break;
     case QV_CONTROL_ADD:
-        (*env)->CallStaticVoidMethod(env, java, j_control_add, (jint)c->tab, (jint)c->id, jtext(c->text));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_control_add, (jint)c->tab, (jint)c->id, qv_java_text(c->text));
         break;
     case QV_CONTROL_STATE:
-        (*env)->CallStaticVoidMethod(env, java, j_control_state, (jint)c->id, (jint)c->a, (jint)c->b, jtext(c->text),
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_control_state, (jint)c->id, (jint)c->a, (jint)c->b, qv_java_text(c->text),
                                      jmarks(&c->verbs), jlabels(&c->verbs));
         break;
     case QV_CONTROL_REMOVE:
-        (*env)->CallStaticVoidMethod(env, java, j_control_remove, (jint)c->id);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_control_remove, (jint)c->id);
         break;
     case QV_MENU_ADD:
-        (*env)->CallStaticVoidMethod(env, java, j_menu_add, (jint)c->id, (jint)c->tab, jtext(c->text), (jint)c->b);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_menu_add, (jint)c->id, (jint)c->tab, qv_java_text(c->text), (jint)c->b);
         break;
     case QV_MENU_SET:
-        (*env)->CallStaticVoidMethod(env, java, j_menu_set, (jint)c->id, jtext(c->text), (jint)c->b);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_menu_set, (jint)c->id, qv_java_text(c->text), (jint)c->b);
         break;
     case QV_MENU_REMOVE:
-        (*env)->CallStaticVoidMethod(env, java, j_menu_remove, (jint)c->id);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_menu_remove, (jint)c->id);
         break;
     case QV_SHOW:
-        (*env)->CallStaticVoidMethod(env, java, j_show, (jboolean)(c->full != 0));
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_show, (jboolean)(c->full != 0));
+        break;
+    case QV_HOST_ADD:
+        qv_host_add(c);
+        break;
+    case QV_CALL:
+        qv_host_call(c);
         break;
     case QV_QUIT:
-        return 1;
+        qv_window_over();
+        return !up;
     default:
         break;
     }
@@ -244,35 +285,25 @@ static void drain(int starting)
         /* As in the other windows: nothing is applied after a quit, and one
          * from before there was a window does not count. */
         if (!gone && !(starting && c->kind == QV_QUIT)) {
-            (*env)->PushLocalFrame(env, 8);
+            (*qv_env)->PushLocalFrame(qv_env, 8);
             gone = apply(c);
-            check("quevu: a command");
-            (*env)->PopLocalFrame(env, NULL);
+            qv_java_check("quevu: a command");
+            (*qv_env)->PopLocalFrame(qv_env, NULL);
         }
         qv_cmd_free(c);
         c = next;
     }
-    if (!gone) {
-        /* The list on the screen hears of a change before it draws again. */
-        for (k = consoles; k; k = k->next) {
-            if (k->dirty) {
-                k->dirty = 0;
-                (*env)->CallStaticVoidMethod(env, java, j_refresh, (jint)k->id);
-                check("quevu: refresh");
-            }
-        }
+    if (gone)
         return;
+    /* The list on the screen hears of a change before it draws again. */
+    for (k = consoles; k; k = k->next) {
+        if (k->dirty) {
+            k->dirty = 0;
+            (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_refresh, (jint)k->id);
+            qv_java_check("quevu: refresh");
+        }
     }
-    qv_detach();
-    while (consoles)
-        console_drop(consoles->id);
-    (*env)->CallStaticVoidMethod(env, java, j_close);
-    check("quevu: close");
-    up = 0;
-    pthread_mutex_lock(&run_lock);
-    running = 0;
-    pthread_cond_broadcast(&run_over);
-    pthread_mutex_unlock(&run_lock);
+    qv_host_jobs();
 }
 
 static int on_wake(int fd, int events, void *data)
@@ -292,10 +323,10 @@ static int on_wake(int fd, int events, void *data)
     pthread_mutex_unlock(&run_lock);
 
     if (title) {
-        (*env)->PushLocalFrame(env, 8);
-        (*env)->CallStaticVoidMethod(env, java, j_open, jtext(title));
-        check("quevu: open");
-        (*env)->PopLocalFrame(env, NULL);
+        (*qv_env)->PushLocalFrame(qv_env, 8);
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_open, qv_java_text(title));
+        qv_java_check("quevu: open");
+        (*qv_env)->PopLocalFrame(qv_env, NULL);
         free(title);
         up = 1;
         /* What was queued before there was a window is on it when it shows. */
@@ -307,8 +338,8 @@ static int on_wake(int fd, int events, void *data)
     if (up)
         drain(0);
     if (over) {
-        (*env)->CallStaticVoidMethod(env, java, j_over);
-        check("quevu: over");
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_over);
+        qv_java_check("quevu: over");
     }
     return 1;
 }
@@ -397,47 +428,45 @@ static char *utf8(JNIEnv *e, jstring s)
     return copy;
 }
 
-static void n_start(JNIEnv *e, jclass cls, jstring files, jstring cache, jstring zone)
+static void n_start(JNIEnv *e, jclass cls, jobject app, jstring files, jstring cache, jstring zone, jstring args)
 {
-    char *f, *c, *z;
+    char *f, *c, *z, *a;
 
     if (wake_fd[1] >= 0)
         return;
-    env = e;
-    java = (*e)->NewGlobalRef(e, cls);
+    qv_env = e;
+    qv_core = (*e)->NewGlobalRef(e, cls);
     jstring_class = (*e)->NewGlobalRef(e, (*e)->FindClass(e, "java/lang/String"));
-#define M(var, name, sig) var = (*e)->GetStaticMethodID(e, cls, name, sig)
-    M(j_open, "open", "(Ljava/lang/String;)V");
-    M(j_close, "close", "()V");
-    M(j_console_add, "consoleAdd", "(ILjava/lang/String;I)V");
-    M(j_tab_title, "tabTitle", "(ILjava/lang/String;)V");
-    M(j_tab_select, "tabSelect", "(I)V");
-    M(j_tab_remove, "tabRemove", "(I)V");
-    M(j_tab_note, "tabNote", "(ILjava/lang/String;)V");
-    M(j_text, "text", "(ILjava/lang/String;)V");
-    M(j_refresh, "refresh", "(I)V");
-    M(j_over, "over", "()V");
-    M(j_show, "show", "(Z)V");
-    M(j_time, "consoleTime", "(IZ)V");
-    M(j_controls_add, "controlsAdd", "(ILjava/lang/String;I)V");
-    M(j_tab_verbs, "tabVerbs", "(I[I[Ljava/lang/String;)V");
-    M(j_control_add, "controlAdd", "(IILjava/lang/String;)V");
-    M(j_control_state, "controlState", "(IIILjava/lang/String;[I[Ljava/lang/String;)V");
-    M(j_control_remove, "controlRemove", "(I)V");
-    M(j_menu_add, "menuAdd", "(IILjava/lang/String;I)V");
-    M(j_menu_set, "menuSet", "(ILjava/lang/String;I)V");
-    M(j_menu_remove, "menuRemove", "(I)V");
-#undef M
-    check("quevu: its own methods");
+    j_open = qv_java_method("open", "(Ljava/lang/String;)V");
+    j_close = qv_java_method("close", "()V");
+    j_console_add = qv_java_method("consoleAdd", "(ILjava/lang/String;I)V");
+    j_tab_title = qv_java_method("tabTitle", "(ILjava/lang/String;)V");
+    j_tab_select = qv_java_method("tabSelect", "(I)V");
+    j_tab_remove = qv_java_method("tabRemove", "(I)V");
+    j_tab_note = qv_java_method("tabNote", "(ILjava/lang/String;)V");
+    j_text = qv_java_method("text", "(ILjava/lang/String;)V");
+    j_refresh = qv_java_method("refresh", "(I)V");
+    j_over = qv_java_method("over", "()V");
+    j_show = qv_java_method("show", "(Z)V");
+    j_time = qv_java_method("consoleTime", "(IZ)V");
+    j_controls_add = qv_java_method("controlsAdd", "(ILjava/lang/String;I)V");
+    j_tab_verbs = qv_java_method("tabVerbs", "(I[I[Ljava/lang/String;)V");
+    j_control_add = qv_java_method("controlAdd", "(IILjava/lang/String;)V");
+    j_control_state = qv_java_method("controlState", "(IIILjava/lang/String;[I[Ljava/lang/String;)V");
+    j_control_remove = qv_java_method("controlRemove", "(I)V");
+    j_menu_add = qv_java_method("menuAdd", "(IILjava/lang/String;I)V");
+    j_menu_set = qv_java_method("menuSet", "(ILjava/lang/String;I)V");
+    j_menu_remove = qv_java_method("menuRemove", "(I)V");
+    qv_host_start(app);
     catch_output();
     if (pipe2(wake_fd, O_NONBLOCK | O_CLOEXEC)) {
         wake_fd[0] = wake_fd[1] = -1;
         return;
     }
     ALooper_addFd(ALooper_forThread(), wake_fd[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_wake, NULL);
-    f = utf8(e, files), c = utf8(e, cache), z = utf8(e, zone);
-    quevuAndroidMain(f, c, z);
-    free(f), free(c), free(z);
+    f = utf8(e, files), c = utf8(e, cache), z = utf8(e, zone), a = utf8(e, args);
+    quevuAndroidMain(f, c, z, a);
+    free(f), free(c), free(z), free(a);
 }
 
 static jint n_count(JNIEnv *e, jclass cls, jint id)
@@ -551,7 +580,9 @@ static void n_menu(JNIEnv *e, jclass cls, jint item)
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     static const JNINativeMethod methods[] = {
-        {"start", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *)n_start},
+        {"start",
+         "(Landroid/app/Application;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+         (void *)n_start},
         {"count", "(I)I", (void *)n_count},
         {"origin", "(I)J", (void *)n_origin},
         {"status", "(I)I", (void *)n_status},
@@ -571,7 +602,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
     if ((*vm)->GetEnv(vm, (void **)&e, JNI_VERSION_1_6) != JNI_OK)
         return JNI_ERR;
     cls = (*e)->FindClass(e, "com/quevu/Core");
-    if (!cls || (*e)->RegisterNatives(e, cls, methods, sizeof methods / sizeof *methods) != JNI_OK)
+    if (!cls || (*e)->RegisterNatives(e, cls, methods, sizeof methods / sizeof *methods) != JNI_OK ||
+        !qv_host_load(e, cls))
         return JNI_ERR;
     return JNI_VERSION_1_6;
 }

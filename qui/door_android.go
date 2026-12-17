@@ -11,6 +11,7 @@ import "C"
 
 import (
 	"os"
+	"strings"
 	"time"
 	_ "unsafe" // for go:linkname
 )
@@ -27,7 +28,12 @@ func mainMain()
 // the thread of the window, and returns at once.
 //
 //export quevuAndroidMain
-func quevuAndroidMain(files, cache, zone *C.char) {
+func quevuAndroidMain(files, cache, zone, args *C.char) {
+	// The ones of the process are those of the system process it was split
+	// from. These come from quevu-apk, and the first is the name.
+	if os.Args = strings.Fields(C.GoString(args)); len(os.Args) == 0 {
+		os.Args = []string{"quevu"}
+	}
 	// What a program finds anywhere else and Android does not give: a
 	// folder of its own to stand in, another for what is temporary, and
 	// the time of the place.

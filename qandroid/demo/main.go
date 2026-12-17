@@ -54,7 +54,8 @@ func main() {
 	}
 	off()
 	win.Menu("&Program").Add("E&xit", win.Quit)
-	win.OnClose(win.Quit)
+	// Back, from the first tab: out of sight, not over.
+	win.OnClose(func() { win.Show(false) })
 
 	go func() {
 		for n := 1; ; n++ {

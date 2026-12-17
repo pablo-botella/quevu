@@ -93,8 +93,7 @@ int qv_win_has_tray(void)
     return 0;
 }
 
-/* Not yet: a guest would need a ViewGroup for its parent. */
 int qv_win_has_guests(void)
 {
-    return 0;
+    return 1;
 }

@@ -1,7 +1,21 @@
 package com.quevu;
 
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.Application;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.MutableContextWrapper;
+import android.content.res.Configuration;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.TimeZone;
 
 /**
  * The window, apart from any screen: what qv_win_android.c tells it stays
@@ -15,6 +29,9 @@ final class Core {
     static final int BLINK = 1, HOLLOW = 2;
     static final int VERB_DISABLED = 1;
     static final int MENU_SEPARATOR = 1, MENU_CHECKED = 2, MENU_DISABLED = 4, MENU_SUBMENU = 8;
+    // QUEVU_KEY_* and QUEVU_MOD_*, in quevu_guest.h.
+    static final int KEY_ENTER = 1, KEY_ESCAPE = 2, KEY_TAB = 3, KEY_F3 = 4, KEY_FIND = 5, KEY_BACK = 6;
+    static final int MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4;
 
     /** Verbs as they come: a number and attributes for each, and its words. */
     static final class Verbs {
@@ -41,6 +58,25 @@ final class Core {
         Verbs verbs = Verbs.NONE;
     }
 
+    /**
+     * Where a guest lives. It goes from one screen to the next with all that
+     * is in it.
+     */
+    static final class Place extends FrameLayout {
+        private final int tab;
+
+        Place(int tab) {
+            super(context);
+            this.tab = tab;
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            super.onSizeChanged(w, h, oldW, oldH);
+            placed(tab, w, h);
+        }
+    }
+
     static final class Tab {
         int id;
         int weight;
@@ -56,6 +92,13 @@ final class Core {
         // A table of controls; null in a console.
         ArrayList<Control> controls;
         Verbs verbs = Verbs.NONE;
+        // A guest; null in the others.
+        Place place;
+        String look;
+
+        boolean isConsole() {
+            return controls == null && place == null;
+        }
     }
 
     static final class Item {
@@ -72,20 +115,66 @@ final class Core {
     static int front;
     static boolean ended;
     static Screen screen;
+    // The context of what outlives a screen: it is always the one of the
+    // moment, or the application when there is none.
+    static MutableContextWrapper context;
 
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private static boolean loaded;
 
-    static void load(String files, String cache, String zone) {
-        if (loaded)
+    /** A new screen: from here on it shows what there is. The first one starts the program. */
+    static void screenHere(Screen s, String args) {
+        screen = s;
+        Application app = s.getApplication();
+        if (context == null)
+            context = new MutableContextWrapper(s);
+        context.setBaseContext(s);
+        if (!loaded) {
+            loaded = true;
+            System.loadLibrary("quevu");
+            Background.load();
+            start(app, app.getFilesDir().getPath(), app.getCacheDir().getPath(),
+                    TimeZone.getDefault().getID(), args);
+        }
+        activity(s);
+        Background.screenHere(s);
+        s.rebuild();
+        // What was made with other colors is made again.
+        for (Tab t : new ArrayList<>(tabs)) {
+            if (t.place != null && !look().equals(t.look)) {
+                t.look = look();
+                style(t.id);
+            }
+        }
+    }
+
+    static void screenGone(Screen s) {
+        if (screen != s)
             return;
-        loaded = true;
-        System.loadLibrary("quevu");
-        Background.load();
-        start(files, cache, zone);
+        Background.screenGone();
+        screen = null;
+        context.setBaseContext(s.getApplication());
+        activity(null);
+        // It is not to come back: neither is what it had opened.
+        if (s.isFinishing())
+            abandoned();
+    }
+
+    /** The user took the program out of the recent ones, and it goes on. */
+    static void taskGone() {
+        if (screen == null)
+            abandoned();
+    }
+
+    /** What a view takes from its context when it is made, and keeps. */
+    private static String look() {
+        Configuration c = context.getResources().getConfiguration();
+        return (screen == null) + " " + (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) + " " + c.fontScale + " "
+                + c.densityDpi;
     }
 
     // In qv_win_android.c.
-    static native void start(String files, String cache, String zone);
+    static native void start(Application app, String files, String cache, String zone, String args);
     static native int count(int tab);
     static native long origin(int tab);
     static native int status(int tab);
@@ -97,6 +186,16 @@ final class Core {
     static native void controlVerb(int control, int verb);
     static native void tabVerb(int tab, int verb);
     static native void menu(int item);
+    // In qv_host_android.c.
+    private static native void jobs();
+    private static native void inFront(int tab, boolean chosen);
+    private static native void placed(int tab, int w, int h);
+    private static native void style(int tab);
+    static native boolean key(int key, int mods);
+    static native void answer(int request, int result, Intent data);
+    private static native void abandoned();
+    private static native void activity(Activity a);
+    static native boolean back();
 
     static Tab find(int id) {
         for (Tab t : tabs)
@@ -124,6 +223,9 @@ final class Core {
     }
 
     static void close() {
+        for (Tab t : tabs)
+            if (t.place != null)
+                take(t.place, null);
         tabs.clear();
         items.clear();
         front = 0;
@@ -147,8 +249,10 @@ final class Core {
         while (at < tabs.size() && tabs.get(at).weight >= weight)
             at++;
         tabs.add(at, t);
-        if (front == 0)
+        if (front == 0) {
             front = id;
+            inFront(id, false);
+        }
         return t;
     }
 
@@ -163,6 +267,25 @@ final class Core {
             t.time = on;
             refresh(id);
         }
+    }
+
+    static ViewGroup hostAdd(int id, String name, int weight) {
+        Tab t = tabAdd(id, name, weight);
+        t.place = new Place(id);
+        t.look = look();
+        changed();
+        return t.place;
+    }
+
+    /** Puts the place of a guest in another parent, or in none. */
+    static void take(Place p, ViewGroup parent) {
+        ViewGroup old = (ViewGroup) p.getParent();
+        if (old == parent)
+            return;
+        if (old != null)
+            old.removeView(p);
+        if (parent != null)
+            parent.addView(p, new FrameLayout.LayoutParams(-1, -1));
     }
 
     static void controlsAdd(int id, String name, int weight) {
@@ -180,11 +303,14 @@ final class Core {
 
     static void tabSelect(int id) {
         Tab t = find(id);
-        if (t != null) {
-            front = id;
-            t.unseen = false;
-            changed();
-        }
+        if (t == null)
+            return;
+        if (front != id && screen != null)
+            screen.hideKeyboard();
+        front = id;
+        t.unseen = false;
+        changed();
+        inFront(id, true);
     }
 
     static void tabRemove(int id) {
@@ -193,9 +319,14 @@ final class Core {
             return;
         int at = tabs.indexOf(t);
         tabs.remove(at);
-        if (front == id)
+        if (t.place != null)
+            take(t.place, null);
+        boolean was = front == id;
+        if (was)
             front = tabs.isEmpty() ? 0 : tabs.get(Math.min(at, tabs.size() - 1)).id;
         changed();
+        if (was)
+            inFront(front, false);
     }
 
     static void tabNote(int id, String note) {
@@ -306,6 +437,42 @@ final class Core {
         }
     }
 
+    /** Jobs run from a message of the loop, and not from whatever asked for them. */
+    static void later() {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                jobs();
+            }
+        });
+    }
+
+    /** The guest of a tab gives the keyboard back. */
+    static void leave(int tab) {
+        if (screen != null && tab == front)
+            screen.leave();
+    }
+
+    /** Opens a screen of somebody else. What it ends with goes to answer. */
+    static boolean openOther(Intent intent, int request) {
+        // The system opens nothing for a program that is not in sight, and
+        // does not say so.
+        if (screen == null || !screen.inSight)
+            return false;
+        try {
+            screen.startActivityForResult(intent, request);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w("quevu", e.toString());
+            return false;
+        }
+    }
+
+    static void closeOther(int request) {
+        if (screen != null)
+            screen.finishActivity(request);
+    }
+
     /** The lines of a console changed. */
     static void refresh(int id) {
         if (id == front) {
@@ -325,10 +492,16 @@ final class Core {
     static void over() {
         ended = true;
         Background.end();
-        if (screen != null)
+        if (screen != null) {
             screen.finishAndRemoveTask();
-        else
-            System.exit(0);
+            return;
+        }
+        // There may be one of somebody else, opened from ours, or just the
+        // picture in the list of recent programs.
+        ActivityManager m = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        for (ActivityManager.AppTask t : m.getAppTasks())
+            t.finishAndRemoveTask();
+        System.exit(0);
     }
 
     private static void changed() {

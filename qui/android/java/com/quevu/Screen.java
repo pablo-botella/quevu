@@ -1,6 +1,9 @@
 package com.quevu;
 
+import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -12,13 +15,16 @@ import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -30,7 +36,6 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
-import java.util.TimeZone;
 
 /** The screen: it shows what Core holds, and may be made again at any time. */
 public final class Screen extends Activity {
@@ -41,6 +46,9 @@ public final class Screen extends Activity {
     private Button menu;
     private LinearLayout row;
     private HorizontalScrollView bar;
+    // What is under the tabs: either what the window draws or a guest.
+    private LinearLayout own;
+    private FrameLayout guests;
     // A console.
     private ListView list;
     private Lines lines;
@@ -56,8 +64,8 @@ public final class Screen extends Activity {
     private LinearLayout foot;
     private TextView strip;
     private Button toggle;
-    // An OnBackInvokedCallback, where there is such a thing.
-    private Object back;
+    boolean inSight;
+    private int keyTaken;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -73,18 +81,37 @@ public final class Screen extends Activity {
         build();
         if (Build.VERSION.SDK_INT >= 30 && !dark)
             lightBars();
-        Core.screen = this;
-        Core.load(getFilesDir().getPath(), getCacheDir().getPath(), TimeZone.getDefault().getID());
-        Background.screenHere(this);
-        rebuild();
+        if (Build.VERSION.SDK_INT >= 33)
+            watchBack();
+        Core.screenHere(this, arguments());
+    }
+
+    /** What quevu-apk was told to give to main. */
+    private String arguments() {
+        try {
+            Bundle b = getPackageManager().getApplicationInfo(getPackageName(), PackageManager.GET_META_DATA).metaData;
+            return b == null ? "" : b.getString("quevu.args", "");
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        inSight = true;
+    }
+
+    @Override
+    protected void onStop() {
+        inSight = false;
+        super.onStop();
     }
 
     @Override
     protected void onDestroy() {
-        if (Core.screen == this)
-            Background.screenGone();
-        if (Core.screen == this)
-            Core.screen = null;
+        guests.removeAllViews();
+        Core.screenGone(this);
         super.onDestroy();
         if (Core.ended)
             System.exit(0);
@@ -95,40 +122,94 @@ public final class Screen extends Activity {
         Background.permission(this, request, results);
     }
 
-    /** Back goes to the first tab, and from there out of the screen. */
-    private boolean goBack() {
-        if (Core.tabs.isEmpty() || Core.front == Core.tabs.get(0).id)
-            return false;
-        Core.tabSelect(Core.tabs.get(0).id);
-        return true;
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        Core.answer(request, result, data);
+    }
+
+    /**
+     * Back is for the guest in front, if it has a use for it; then it goes to
+     * the first tab; and from there it is the user who wants to leave, as
+     * with the button that closes a window. What that means is for the
+     * program to say.
+     */
+    private void goBack() {
+        if (Core.key(Core.KEY_BACK, 0))
+            return;
+        if (!Core.tabs.isEmpty() && Core.front != Core.tabs.get(0).id)
+            Core.tabSelect(Core.tabs.get(0).id);
+        else if (!Core.back())
+            moveTaskToBack(true);
     }
 
     @Override
     @SuppressWarnings("deprecation") // Up to Android 12; what came later is in watchBack.
     public void onBackPressed() {
-        // Leaving the screen is not closing the program.
-        if (!goBack())
-            moveTaskToBack(true);
+        goBack();
     }
 
-    /** From Android 13 on, Back is asked for only while there is a use for it. */
+    @TargetApi(33)
     private void watchBack() {
-        if (Build.VERSION.SDK_INT < 33)
-            return;
-        boolean wanted = !Core.tabs.isEmpty() && Core.front != Core.tabs.get(0).id;
-        if (wanted && back == null) {
-            OnBackInvokedCallback c = new OnBackInvokedCallback() {
-                @Override
-                public void onBackInvoked() {
-                    goBack();
-                }
-            };
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, c);
-            back = c;
-        } else if (!wanted && back != null) {
-            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) back);
-            back = null;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                new OnBackInvokedCallback() {
+                    @Override
+                    public void onBackInvoked() {
+                        goBack();
+                    }
+                });
+    }
+
+    /** A keyboard with keys: some are for the guest in front, if it wants them. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            keyTaken = guests.hasFocus() && offer(code, e) ? code : 0;
+            if (keyTaken != 0)
+                return true;
+        } else if (code == keyTaken) {
+            return true;
         }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private static boolean offer(int code, KeyEvent e) {
+        int key;
+        switch (code) {
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                key = Core.KEY_ENTER;
+                break;
+            case KeyEvent.KEYCODE_ESCAPE:
+                key = Core.KEY_ESCAPE;
+                break;
+            case KeyEvent.KEYCODE_TAB:
+                key = Core.KEY_TAB;
+                break;
+            case KeyEvent.KEYCODE_F3:
+                key = Core.KEY_F3;
+                break;
+            case KeyEvent.KEYCODE_F:
+                if (!e.isCtrlPressed())
+                    return false;
+                key = Core.KEY_FIND;
+                break;
+            default:
+                return false;
+        }
+        return Core.key(key, (e.isShiftPressed() ? Core.MOD_SHIFT : 0) | (e.isCtrlPressed() ? Core.MOD_CTRL : 0)
+                | (e.isAltPressed() ? Core.MOD_ALT : 0));
+    }
+
+    void hideKeyboard() {
+        InputMethodManager m = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        m.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+    }
+
+    /** A guest has no use for the keyboard any more: the row of tabs has it. */
+    void leave() {
+        if (guests.hasFocus() && !row.requestFocus())
+            guests.clearFocus();
     }
 
     /** Under a light screen the icons of the system have to be dark. */
@@ -189,8 +270,15 @@ public final class Screen extends Activity {
         bar.addView(row);
         all.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
-        buildConsole(all);
-        buildTable(all);
+        FrameLayout body = new FrameLayout(this);
+        own = new LinearLayout(this);
+        own.setOrientation(LinearLayout.VERTICAL);
+        guests = new FrameLayout(this);
+        body.addView(own, new FrameLayout.LayoutParams(-1, -1));
+        body.addView(guests, new FrameLayout.LayoutParams(-1, -1));
+        all.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        buildConsole(own);
+        buildTable(own);
 
         foot = new LinearLayout(this);
         foot.setGravity(Gravity.CENTER_VERTICAL);
@@ -210,7 +298,7 @@ public final class Screen extends Activity {
             }
         });
         foot.addView(toggle, new LinearLayout.LayoutParams(dp(56), dp(48)));
-        all.addView(foot, new LinearLayout.LayoutParams(-1, dp(48)));
+        own.addView(foot, new LinearLayout.LayoutParams(-1, dp(48)));
 
         // The screen goes under the bars of the system: what is ours stays
         // clear of them.
@@ -232,7 +320,7 @@ public final class Screen extends Activity {
         setContentView(all);
     }
 
-    private void buildConsole(LinearLayout all) {
+    private void buildConsole(LinearLayout into) {
         lines = new Lines();
         list = new ListView(this);
         list.setDivider(null);
@@ -262,21 +350,21 @@ public final class Screen extends Activity {
                 showStrip();
             }
         });
-        all.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        into.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
-    private void buildTable(LinearLayout all) {
+    private void buildTable(LinearLayout into) {
         verbs = new LinearLayout(this);
         verbs.setPadding(dp(12), 0, dp(12), 0);
         verbBar = new HorizontalScrollView(this);
         verbBar.setHorizontalScrollBarEnabled(false);
         verbBar.addView(verbs);
-        all.addView(verbBar, new LinearLayout.LayoutParams(-1, -2));
+        into.addView(verbBar, new LinearLayout.LayoutParams(-1, -2));
         table = new LinearLayout(this);
         table.setOrientation(LinearLayout.VERTICAL);
         tablePage = new ScrollView(this);
         tablePage.addView(table);
-        all.addView(tablePage, new LinearLayout.LayoutParams(-1, 0, 1));
+        into.addView(tablePage, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
     /** Shows everything again, as it is in Core. */
@@ -285,9 +373,12 @@ public final class Screen extends Activity {
         title.setText(Core.title);
         showMenuButton();
         showTabs();
-        watchBack();
+        showGuests();
         Core.Tab t = Core.find(Core.front);
-        boolean console = t != null && t.controls == null;
+        own.setVisibility(t == null || t.place == null ? View.VISIBLE : View.INVISIBLE);
+        if (t != null && t.place != null)
+            return;
+        boolean console = t != null && t.isConsole();
         list.setVisibility(console ? View.VISIBLE : View.GONE);
         tablePage.setVisibility(console ? View.GONE : View.VISIBLE);
         if (console) {
@@ -296,6 +387,19 @@ public final class Screen extends Activity {
         } else {
             showTable(t);
             showStrip();
+        }
+    }
+
+    /**
+     * Guests are all here, with the place they have when they are in front:
+     * none of them is measured again because another tab was chosen.
+     */
+    private void showGuests() {
+        for (Core.Tab t : Core.tabs) {
+            if (t.place == null)
+                continue;
+            Core.take(t.place, guests);
+            t.place.setVisibility(t.id == Core.front ? View.VISIBLE : View.INVISIBLE);
         }
     }
 
@@ -336,7 +440,7 @@ public final class Screen extends Activity {
 
     void showStrip() {
         Core.Tab t = Core.find(Core.front);
-        boolean console = t != null && t.controls == null;
+        boolean console = t != null && t.isConsole();
         toggle.setVisibility(console ? View.VISIBLE : View.GONE);
         foot.setVisibility(console || t != null && !t.note.isEmpty() ? View.VISIBLE : View.GONE);
         if (!console) {
@@ -474,7 +578,7 @@ public final class Screen extends Activity {
     void showLines() {
         int tab = Core.front;
         Core.Tab t = Core.find(tab);
-        if (t == null || t.controls != null)
+        if (t == null || !t.isConsole())
             return;
         lines.tab = tab;
         lines.time = t.time;

@@ -223,6 +223,11 @@ public final class Background extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent root) {
+        Core.taskGone();
+    }
+
+    @Override
     public void onDestroy() {
         if (running == this)
             running = null;

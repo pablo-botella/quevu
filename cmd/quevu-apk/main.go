@@ -7,23 +7,35 @@
 // (-sdk, or ANDROID_HOME) and a Java (JAVA_HOME). It needs no Gradle and
 // no Android Studio. Without -key the package is signed with a key for
 // trials, made the first time, that is good for nothing but that.
+//
+// A Go package of the program that brings classes of its own keeps them,
+// compiled, in a file called quevu_android.dex: they go in too.
+//
+// With -test it packages the tests of a Go package instead of a program.
+// They run when the application is opened, and what they say is in the log
+// of the system, under the name quevu:
+//
+//	quevu-apk -test -args "-test.v" -o tests.apk ./mypackage
+//	adb install -r tests.apk
+//	adb shell am start -n com.example.quevu/com.quevu.Screen
+//	adb logcat -s quevu
 package main
 
 import (
 	"archive/zip"
+	"errors"
 	"flag"
 	"fmt"
 	"html"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/pablo-botella/quevu/qui/android"
 )
 
 const minSDK = 26
@@ -33,36 +45,51 @@ var abis = map[string][2]string{
 	"amd64": {"x86_64", "x86_64-linux-android"},
 }
 
+type options struct {
+	id, name   string
+	version    int
+	out, arch  string
+	sdk, key   string
+	background string
+	args       string
+	test       bool
+	pkg        string
+}
+
 func main() {
-	id := flag.String("id", "com.example.quevu", "identifier of the application")
-	name := flag.String("name", "quevu", "name under its icon")
-	version := flag.Int("version", 1, "number of the version; each update needs a greater one")
-	out := flag.String("o", "app.apk", "file to write")
-	arch := flag.String("arch", "arm64", "processors, with commas: arm64, amd64 (the emulator)")
-	sdk := flag.String("sdk", os.Getenv("ANDROID_HOME"), "folder of the Android SDK")
-	background := flag.String("background", "", "lets the program run without a screen, if the user agrees (package qandroid); says what for")
-	key := flag.String("key", "", "keystore to sign with; its password is read from QUEVU_APK_PASS")
+	var o options
+	flag.StringVar(&o.id, "id", "com.example.quevu", "identifier of the application")
+	flag.StringVar(&o.name, "name", "quevu", "name under its icon")
+	flag.IntVar(&o.version, "version", 1, "number of the version; each update needs a greater one")
+	flag.StringVar(&o.out, "o", "app.apk", "file to write")
+	flag.StringVar(&o.arch, "arch", "arm64", "processors, with commas: arm64, amd64 (the emulator)")
+	flag.StringVar(&o.sdk, "sdk", os.Getenv("ANDROID_HOME"), "folder of the Android SDK")
+	flag.StringVar(&o.background, "background", "", "lets the program run without a screen, if the user agrees (package qandroid); says what for")
+	flag.StringVar(&o.key, "key", "", "keystore to sign with; its password is read from QUEVU_APK_PASS")
+	flag.StringVar(&o.args, "args", "", "arguments the program gets, separated by spaces")
+	flag.BoolVar(&o.test, "test", false, "package the tests of a Go package, not a program")
 	flag.Parse()
-	if flag.NArg() != 1 || *sdk == "" {
+	if flag.NArg() != 1 || o.sdk == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := build(*id, *name, *version, *out, *arch, *sdk, *key, *background, flag.Arg(0)); err != nil {
+	o.pkg = flag.Arg(0)
+	if err := build(o); err != nil {
 		fmt.Fprintln(os.Stderr, "quevu-apk:", err)
 		os.Exit(1)
 	}
 }
 
-func build(id, name string, version int, out, arch, sdk, key, background, pkg string) error {
-	tools, err := newest(filepath.Join(sdk, "build-tools"))
+func build(o options) error {
+	tools, err := newest(filepath.Join(o.sdk, "build-tools"))
 	if err != nil {
 		return err
 	}
-	platform, err := newest(filepath.Join(sdk, "platforms"))
+	platform, err := newest(filepath.Join(o.sdk, "platforms"))
 	if err != nil {
 		return err
 	}
-	ndk, err := newest(filepath.Join(sdk, "ndk"))
+	ndk, err := newest(filepath.Join(o.sdk, "ndk"))
 	if err != nil {
 		return err
 	}
@@ -75,38 +102,57 @@ func build(id, name string, version int, out, arch, sdk, key, background, pkg st
 	// The program, as the library the screen loads: one for each processor.
 	host := map[string]string{"windows": "windows-x86_64", "linux": "linux-x86_64", "darwin": "darwin-x86_64"}[runtime.GOOS]
 	clang := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", host, "bin", exe("clang"))
-	files := map[string]string{}
-	for _, a := range strings.Split(arch, ",") {
+	files := map[string]string{} // by the name they have in the package
+	var classes []string
+	var program string
+	for _, a := range strings.Split(o.arch, ",") {
 		abi, ok := abis[a]
 		if !ok {
 			return fmt.Errorf("no such processor: %q", a)
 		}
 		so := filepath.Join(tmp, a, "libquevu.so")
-		cmd := exec.Command("go", "build", "-buildmode=c-shared", "-trimpath",
-			"-ldflags", "-s -w -extldflags=-Wl,-soname,libquevu.so,-z,max-page-size=16384", "-o", so, pkg)
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=android", "GOARCH="+a,
+		env := append(os.Environ(), "CGO_ENABLED=1", "GOOS=android", "GOARCH="+a,
 			fmt.Sprintf("CC=%s --target=%s%d", clang, abi[1], minSDK))
+		verb := []string{"build"}
+		if o.test {
+			verb = []string{"test", "-c"}
+		}
+		cmd := exec.Command("go", append(verb, "-buildmode=c-shared", "-trimpath",
+			"-ldflags", "-s -w -extldflags=-Wl,-soname,libquevu.so,-z,max-page-size=16384", "-o", so, o.pkg)...)
+		cmd.Env = env
 		if err := run(cmd); err != nil {
 			return err
 		}
 		files["lib/"+abi[0]+"/libquevu.so"] = so
+		if classes == nil {
+			if classes, program, err = classesOf(o, env); err != nil {
+				return err
+			}
+		}
+	}
+	for i, dex := range classes {
+		name := "classes.dex"
+		if i > 0 {
+			name = fmt.Sprintf("classes%d.dex", i+1)
+		}
+		files[name] = dex
 	}
 
 	manifest := filepath.Join(tmp, "AndroidManifest.xml")
-	if err := os.WriteFile(manifest, []byte(manifestOf(id, name, background)), 0o600); err != nil {
+	if err := os.WriteFile(manifest, []byte(manifestOf(o, program)), 0o600); err != nil {
 		return err
 	}
 	base := filepath.Join(tmp, "base.apk")
 	if err := run(exec.Command(filepath.Join(tools, exe("aapt2")), "link", "-o", base, "--manifest", manifest,
 		"-I", filepath.Join(platform, "android.jar"), "--min-sdk-version", strconv.Itoa(minSDK),
-		"--target-sdk-version", "36", "--version-code", strconv.Itoa(version), "--version-name", strconv.Itoa(version))); err != nil {
+		"--target-sdk-version", "36", "--version-code", strconv.Itoa(o.version), "--version-name", strconv.Itoa(o.version))); err != nil {
 		return err
 	}
 	full := filepath.Join(tmp, "full.apk")
 	if err := pack(base, full, files); err != nil {
 		return err
 	}
-	if err := run(exec.Command(filepath.Join(tools, exe("zipalign")), "-f", "-P", "16", "4", full, out)); err != nil {
+	if err := run(exec.Command(filepath.Join(tools, exe("zipalign")), "-f", "-P", "16", "4", full, o.out)); err != nil {
 		return err
 	}
 
@@ -115,7 +161,7 @@ func build(id, name string, version int, out, arch, sdk, key, background, pkg st
 	if os.Getenv("JAVA_HOME") == "" {
 		java = "java"
 	}
-	pass := os.Getenv("QUEVU_APK_PASS")
+	pass, key := os.Getenv("QUEVU_APK_PASS"), o.key
 	if key == "" {
 		if key, err = trialKey(java); err != nil {
 			return err
@@ -123,16 +169,50 @@ func build(id, name string, version int, out, arch, sdk, key, background, pkg st
 		pass = "android"
 	}
 	sign := exec.Command(java, "-jar", filepath.Join(tools, "lib", "apksigner.jar"), "sign", "--v4-signing-enabled", "false",
-		"--ks", key, "--ks-pass", "env:QUEVU_APK_PASS", out)
+		"--ks", key, "--ks-pass", "env:QUEVU_APK_PASS", o.out)
 	sign.Env = append(os.Environ(), "QUEVU_APK_PASS="+pass)
 	return run(sign)
 }
 
+// classesOf finds the compiled Java of every package of the program, the
+// one of the window among them, and the name of the program.
+func classesOf(o options, env []string) (dex []string, program string, err error) {
+	args := []string{"list", "-deps", "-f", "{{.Dir}}\t{{.ImportPath}}"}
+	if o.test {
+		args = append(args, "-test")
+	}
+	cmd := exec.Command("go", append(args, o.pkg)...)
+	cmd.Env = env
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, "", fmt.Errorf("go list: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		dir, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
+		program = path.Base(strings.Fields(name)[0]) // the last one is what was asked for
+		file := filepath.Join(dir, "quevu_android.dex")
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		if _, err := os.Stat(file); err == nil {
+			dex = append(dex, file)
+		}
+	}
+	if dex == nil {
+		return nil, "", errors.New("the program does not use package qui of quevu, or uses one older than Android in it")
+	}
+	return dex, program, nil
+}
+
+// manifestOf writes the manifest.
 // manifestOf writes the manifest. What runs without a screen is in it only
 // when asked for: a package that does not need it does not say it may.
-func manifestOf(id, name, background string) string {
+func manifestOf(o options, program string) string {
 	permissions, service := "", ""
-	if background != "" {
+	if o.background != "" {
 		permissions = `
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
@@ -141,14 +221,17 @@ func manifestOf(id, name, background string) string {
 		service = fmt.Sprintf(`
     <service android:name="com.quevu.Background" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="%s"/>
-    </service>`, html.EscapeString(background))
+    </service>`, html.EscapeString(o.background))
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">
   <uses-permission android:name="android.permission.INTERNET"/>%s
   <application android:label="%s" android:allowBackup="false" android:hasCode="true"
       android:enableOnBackInvokedCallback="true">
-    <activity android:name="com.quevu.Screen" android:exported="true" android:launchMode="singleTask">
+    <meta-data android:name="quevu.args" android:value="%s"/>
+    <activity android:name="com.quevu.Screen" android:exported="true" android:launchMode="singleTask"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+        android:windowSoftInputMode="stateUnspecified|adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
@@ -156,7 +239,8 @@ func manifestOf(id, name, background string) string {
     </activity>%s
   </application>
 </manifest>
-`, html.EscapeString(id), permissions, html.EscapeString(name), service)
+`, html.EscapeString(o.id), permissions, html.EscapeString(o.name),
+		html.EscapeString(strings.TrimSpace(program+" "+o.args)), service)
 }
 
 // pack adds the code to the package the resources came in. The libraries
@@ -178,23 +262,20 @@ func pack(base, full string, files map[string]string) error {
 			return err
 		}
 	}
-	dex, err := w.Create("classes.dex")
-	if err != nil {
-		return err
-	}
-	if _, err := dex.Write(android.Classes); err != nil {
-		return err
-	}
-	for name, path := range files {
-		so, err := os.Open(path)
+	for name, file := range files {
+		in, err := os.Open(file)
 		if err != nil {
 			return err
 		}
-		e, err := w.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-		if err == nil {
-			_, err = io.Copy(e, so)
+		method := zip.Store
+		if strings.HasSuffix(name, ".dex") {
+			method = zip.Deflate
 		}
-		so.Close()
+		e, err := w.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+		if err == nil {
+			_, err = io.Copy(e, in)
+		}
+		in.Close()
 		if err != nil {
 			return err
 		}
