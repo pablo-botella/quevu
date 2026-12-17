@@ -6,11 +6,12 @@ package qui
 #cgo CFLAGS: -Wall
 #cgo windows CFLAGS: -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
 #cgo windows LDFLAGS: -lcomctl32 -lole32 -lshell32 -lgdi32 -luser32 -lkernel32
-#cgo linux pkg-config: gtk+-3.0
-#cgo linux CFLAGS: -Wno-deprecated-declarations
-#cgo linux LDFLAGS: -ldl -lpthread
+#cgo linux,!android pkg-config: gtk+-3.0
+#cgo linux,!android CFLAGS: -Wno-deprecated-declarations
+#cgo linux,!android LDFLAGS: -ldl -lpthread
 #cgo darwin CFLAGS: -Wno-deprecated-declarations
 #cgo darwin LDFLAGS: -framework Cocoa
+#cgo android LDFLAGS: -llog -landroid
 
 #include <stdlib.h>
 #include <string.h>

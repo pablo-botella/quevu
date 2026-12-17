@@ -1,0 +1,47 @@
+//go:build cgo
+
+package qui
+
+/*
+#include <stdlib.h>
+
+void qv_android_over(void);
+*/
+import "C"
+
+import (
+	"os"
+	"time"
+	_ "unsafe" // for go:linkname
+)
+
+// On Android nobody runs the program: the system opens a screen of it,
+// and the program is a library that screen loads. So main is called from
+// here, when the first screen is up, and goes on as anywhere else: it
+// opens its tabs, calls Run, and Run returns when the window is over.
+
+//go:linkname mainMain main.main
+func mainMain()
+
+// quevuAndroidMain starts the program. It is called once per process, on
+// the thread of the window, and returns at once.
+//
+//export quevuAndroidMain
+func quevuAndroidMain(files, cache, zone *C.char) {
+	// What a program finds anywhere else and Android does not give: a
+	// folder of its own to stand in, another for what is temporary, and
+	// the time of the place.
+	home := C.GoString(files)
+	os.Setenv("HOME", home)
+	os.Setenv("TMPDIR", C.GoString(cache))
+	os.Chdir(home)
+	if loc, err := time.LoadLocation(C.GoString(zone)); err == nil {
+		time.Local = loc
+	}
+	go func() {
+		mainMain()
+		// The end of main is the end of the program, but the screen goes
+		// first: Android takes a process that dies under it for a crash.
+		C.qv_android_over()
+	}()
+}

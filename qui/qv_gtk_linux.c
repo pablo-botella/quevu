@@ -1,4 +1,4 @@
-//go:build cgo && !quevu_nogui
+//go:build cgo && !quevu_nogui && !android
 
 /*
  * qv_gtk - the window, with GTK 3.

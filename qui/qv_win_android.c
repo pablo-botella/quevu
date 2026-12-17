@@ -1,0 +1,484 @@
+//go:build cgo
+
+/*
+ * qv_win_android.c - the window, on Android.
+ *
+ * The window is a screen of the application (an Activity), drawn with
+ * the controls of the system by the few Java classes of android/java.
+ * Everything here runs on the main thread of the process, the only one
+ * that may touch a control, except where it says otherwise.
+ *
+ * A screen comes and goes: Android destroys it and makes another when the
+ * phone is turned, or when it is short of memory. The window does not go
+ * with it. What it holds lives here and in the static part of the Java
+ * side, and each new screen is filled from there.
+ *
+ * So far: tabs with a console. Tables of controls, menus and searches are
+ * taken from the queue and not shown.
+ */
+#include <android/log.h>
+#include <android/looper.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "qv.h"
+
+#define TAG "quevu"
+
+/* Lines a console holds, and how many it asks for at a time. */
+#define MAX_LINES 3000
+#define PAGE 300
+
+/* In door_android.go. */
+extern void quevuAndroidMain(char *files, char *cache, char *zone);
+
+typedef struct console {
+    struct console *next;
+    uint32_t        id;
+    qv_console      m;
+    int             dirty; /* changed since the screen was told */
+} console;
+
+/* The Java side: the class and what is called in it. */
+static JNIEnv   *env; /* of the main thread, and only for it */
+static jclass    java;
+static jmethodID j_open, j_close, j_console_add, j_tab_title, j_tab_select, j_tab_remove, j_tab_note, j_text,
+    j_refresh, j_over;
+
+static int      wake_fd[2] = {-1, -1};
+static console *consoles;
+
+/* The thread that called Run waits here for the window to end. */
+static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  run_over = PTHREAD_COND_INITIALIZER;
+static uint16_t       *run_title; /* not null: Run was called, nothing is up yet */
+static int             running;
+static int             main_over; /* main returned: the process is to end */
+
+static int up; /* the window exists; main thread only */
+
+/* ---- calls into Java ---- */
+
+/*
+ * An exception in our own Java is a bug of ours: it is written to the log
+ * and ends the program, rather than leaving half a window.
+ */
+static void check(const char *where)
+{
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->FatalError(env, where);
+    }
+}
+
+static jstring jtext(const uint16_t *s)
+{
+    static const uint16_t none[1] = {0};
+    if (!s)
+        s = none;
+    return (*env)->NewString(env, s, (jsize)qv_wlen(s));
+}
+
+static console *find(uint32_t id)
+{
+    console *c;
+    for (c = consoles; c && c->id != id; c = c->next)
+        ;
+    return c;
+}
+
+static void ask(uint32_t id, const qv_req *r)
+{
+    qv_emit(QUEVU_EV_CONSOLE_REQUEST, id, r->op, r->n, r->seq);
+}
+
+static void ask_all(uint32_t id, const qv_reqs *rs)
+{
+    int i;
+    for (i = 0; i < rs->n; i++)
+        ask(id, &rs->r[i]);
+}
+
+static void console_drop(uint32_t id)
+{
+    console **p, *c;
+    for (p = &consoles; (c = *p) != NULL; p = &c->next) {
+        if (c->id == id) {
+            *p = c->next;
+            qv_console_free(&c->m);
+            free(c);
+            return;
+        }
+    }
+}
+
+/* ---- what the host asks for ---- */
+
+/* Returns 1 if the window is over. */
+static int apply(qv_cmd *c)
+{
+    console *k;
+    qv_req   r;
+    qv_reqs  rs;
+
+    switch (c->kind) {
+    case QV_CONSOLE_ADD:
+        k = qv_alloc(sizeof *k);
+        k->id = c->id;
+        qv_console_init(&k->m, MAX_LINES, PAGE);
+        k->next = consoles;
+        consoles = k;
+        (*env)->CallStaticVoidMethod(env, java, j_console_add, (jint)c->id, jtext(c->text), (jint)c->weight);
+        r = qv_console_follow(&k->m);
+        ask(k->id, &r);
+        break;
+    case QV_TAB_TITLE:
+        (*env)->CallStaticVoidMethod(env, java, j_tab_title, (jint)c->id, jtext(c->text));
+        break;
+    case QV_TAB_SELECT:
+        (*env)->CallStaticVoidMethod(env, java, j_tab_select, (jint)c->id);
+        break;
+    case QV_TAB_REMOVE:
+        console_drop(c->id);
+        (*env)->CallStaticVoidMethod(env, java, j_tab_remove, (jint)c->id);
+        break;
+    case QV_TAB_NOTE:
+        (*env)->CallStaticVoidMethod(env, java, j_tab_note, (jint)c->id, jtext(c->text));
+        break;
+    case QV_TEXT:
+        (*env)->CallStaticVoidMethod(env, java, j_text, (jint)c->id, jtext(c->text));
+        break;
+    case QV_DELIVER:
+        if ((k = find(c->id)) != NULL) {
+            qv_console_deliver(&k->m, c->a, c->full, c->lines, c->nlines);
+            c->nlines = 0;
+            k->dirty = 1;
+        }
+        break;
+    case QV_GOTO:
+        if ((k = find(c->id)) != NULL) {
+            qv_console_goto(&k->m, c->lines, c->nlines, c->seq, c->history, &rs);
+            c->nlines = 0;
+            k->dirty = 1;
+            ask_all(k->id, &rs);
+        }
+        break;
+    case QV_QUIT:
+        return 1;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void drain(int starting)
+{
+    qv_cmd  *c = qv_drain();
+    console *k;
+    int      gone = 0;
+
+    while (c) {
+        qv_cmd *next = c->next;
+        /* As in the other windows: nothing is applied after a quit, and one
+         * from before there was a window does not count. */
+        if (!gone && !(starting && c->kind == QV_QUIT)) {
+            (*env)->PushLocalFrame(env, 8);
+            gone = apply(c);
+            check("quevu: a command");
+            (*env)->PopLocalFrame(env, NULL);
+        }
+        qv_cmd_free(c);
+        c = next;
+    }
+    if (!gone) {
+        /* The list on the screen hears of a change before it draws again. */
+        for (k = consoles; k; k = k->next) {
+            if (k->dirty) {
+                k->dirty = 0;
+                (*env)->CallStaticVoidMethod(env, java, j_refresh, (jint)k->id);
+                check("quevu: refresh");
+            }
+        }
+        return;
+    }
+    qv_detach();
+    while (consoles)
+        console_drop(consoles->id);
+    (*env)->CallStaticVoidMethod(env, java, j_close);
+    check("quevu: close");
+    up = 0;
+    pthread_mutex_lock(&run_lock);
+    running = 0;
+    pthread_cond_broadcast(&run_over);
+    pthread_mutex_unlock(&run_lock);
+}
+
+static int on_wake(int fd, int events, void *data)
+{
+    char      buf[64];
+    uint16_t *title;
+    int       over;
+
+    (void)events;
+    (void)data;
+    while (read(fd, buf, sizeof buf) > 0)
+        ;
+    pthread_mutex_lock(&run_lock);
+    title = run_title;
+    run_title = NULL;
+    over = main_over;
+    pthread_mutex_unlock(&run_lock);
+
+    if (title) {
+        (*env)->PushLocalFrame(env, 8);
+        (*env)->CallStaticVoidMethod(env, java, j_open, jtext(title));
+        check("quevu: open");
+        (*env)->PopLocalFrame(env, NULL);
+        free(title);
+        up = 1;
+        /* What was queued before there was a window is on it when it shows. */
+        qv_begin();
+        drain(1);
+        qv_attach(&up);
+        qv_emit(QUEVU_EV_READY, 0, 0, 0, 0);
+    }
+    if (up)
+        drain(0);
+    if (over) {
+        (*env)->CallStaticVoidMethod(env, java, j_over);
+        check("quevu: over");
+    }
+    return 1;
+}
+
+/* ---- from other threads ---- */
+
+void qv_android_wake(void)
+{
+    /* If the pipe is full there is already a wake on its way. */
+    while (write(wake_fd[1], "", 1) < 0 && errno == EINTR)
+        ;
+}
+
+int qv_android_available(void)
+{
+    return wake_fd[1] >= 0;
+}
+
+/* main returned. */
+void qv_android_over(void)
+{
+    pthread_mutex_lock(&run_lock);
+    main_over = 1;
+    pthread_mutex_unlock(&run_lock);
+    qv_android_wake();
+}
+
+int qv_win_run(const uint16_t *title)
+{
+    if (!qv_android_available())
+        return -1;
+    pthread_mutex_lock(&run_lock);
+    if (running) {
+        pthread_mutex_unlock(&run_lock);
+        return 1;
+    }
+    running = 1;
+    run_title = qv_wdup(title);
+    qv_android_wake();
+    while (running)
+        pthread_cond_wait(&run_over, &run_lock);
+    pthread_mutex_unlock(&run_lock);
+    return 0;
+}
+
+/* ---- called from Java ---- */
+
+/*
+ * What the program writes to its standard output goes nowhere on Android.
+ * It is sent to the log of the system, line by line.
+ */
+static void *copy_output(void *p)
+{
+    FILE *in = fdopen((int)(intptr_t)p, "r");
+    char  line[2048];
+    while (in && fgets(line, sizeof line, in))
+        __android_log_write(ANDROID_LOG_INFO, TAG, line);
+    return NULL;
+}
+
+static void catch_output(void)
+{
+    int       fd[2];
+    pthread_t t;
+    if (pipe(fd))
+        return;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    if (pthread_create(&t, NULL, copy_output, (void *)(intptr_t)fd[0])) {
+        close(fd[0]);
+        close(fd[1]);
+        return;
+    }
+    pthread_detach(t);
+    dup2(fd[1], STDOUT_FILENO);
+    dup2(fd[1], STDERR_FILENO);
+    close(fd[1]);
+}
+
+static char *utf8(JNIEnv *e, jstring s)
+{
+    const char *p = (*e)->GetStringUTFChars(e, s, NULL);
+    char       *copy = strdup(p ? p : "");
+    if (p)
+        (*e)->ReleaseStringUTFChars(e, s, p);
+    return copy;
+}
+
+static void n_start(JNIEnv *e, jclass cls, jstring files, jstring cache, jstring zone)
+{
+    char *f, *c, *z;
+
+    if (wake_fd[1] >= 0)
+        return;
+    env = e;
+    java = (*e)->NewGlobalRef(e, cls);
+#define M(var, name, sig) var = (*e)->GetStaticMethodID(e, cls, name, sig)
+    M(j_open, "open", "(Ljava/lang/String;)V");
+    M(j_close, "close", "()V");
+    M(j_console_add, "consoleAdd", "(ILjava/lang/String;I)V");
+    M(j_tab_title, "tabTitle", "(ILjava/lang/String;)V");
+    M(j_tab_select, "tabSelect", "(I)V");
+    M(j_tab_remove, "tabRemove", "(I)V");
+    M(j_tab_note, "tabNote", "(ILjava/lang/String;)V");
+    M(j_text, "text", "(ILjava/lang/String;)V");
+    M(j_refresh, "refresh", "(I)V");
+    M(j_over, "over", "()V");
+#undef M
+    check("quevu: its own methods");
+    catch_output();
+    if (pipe2(wake_fd, O_NONBLOCK | O_CLOEXEC)) {
+        wake_fd[0] = wake_fd[1] = -1;
+        return;
+    }
+    ALooper_addFd(ALooper_forThread(), wake_fd[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_wake, NULL);
+    f = utf8(e, files), c = utf8(e, cache), z = utf8(e, zone);
+    quevuAndroidMain(f, c, z);
+    free(f), free(c), free(z);
+}
+
+static jint n_count(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    return k ? (jint)k->m.len : 0;
+}
+
+static jlong n_origin(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    return k ? (jlong)k->m.origin : 0;
+}
+
+static jint n_status(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    return k ? k->m.status : QV_WAITING;
+}
+
+static const qv_line *line_at(jint id, jint i)
+{
+    console *k = find((uint32_t)id);
+    return k && i >= 0 && (size_t)i < k->m.len ? &k->m.lines[i] : NULL;
+}
+
+static jstring n_line(JNIEnv *e, jclass cls, jint id, jint i)
+{
+    const qv_line *l = line_at(id, i);
+    (void)cls;
+    return l && l->len ? (*e)->NewString(e, l->text, (jsize)l->len) : (*e)->NewStringUTF(e, "");
+}
+
+/* The colors of a line: start, length and color of each run; null if plain. */
+static jintArray n_spans(JNIEnv *e, jclass cls, jint id, jint i)
+{
+    const qv_line *l = line_at(id, i);
+    jintArray      out;
+    uint32_t       s;
+
+    (void)cls;
+    if (!l || !l->nspans)
+        return NULL;
+    out = (*e)->NewIntArray(e, (jsize)(l->nspans * 3));
+    for (s = 0; out && s < l->nspans; s++) {
+        jint v[3] = {(jint)l->spans[s].start, (jint)l->spans[s].len, (jint)l->spans[s].rgb};
+        (*e)->SetIntArrayRegion(e, out, (jsize)(s * 3), 3, v);
+    }
+    return out;
+}
+
+/* The finger moved the list: its first line, and how many are in sight. */
+static void n_scrolled(JNIEnv *e, jclass cls, jint id, jint first, jint rows)
+{
+    console *k = find((uint32_t)id);
+    qv_reqs  rs;
+    (void)e, (void)cls;
+    if (!k || first < 0 || rows <= 0)
+        return;
+    qv_console_set_rows(&k->m, (size_t)rows);
+    qv_console_scroll_to(&k->m, (size_t)first, &rs);
+    ask_all(k->id, &rs);
+}
+
+/* Holds the view if it follows, and lets it follow if it is held. */
+static void n_toggle(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    qv_req   r;
+    (void)e, (void)cls;
+    if (!k)
+        return;
+    if (!qv_console_pause(&k->m, &r))
+        r = qv_console_follow(&k->m);
+    ask(k->id, &r);
+}
+
+static void n_close_asked(JNIEnv *e, jclass cls)
+{
+    (void)e, (void)cls;
+    if (up)
+        qv_emit(QUEVU_EV_CLOSE, 0, 0, 0, 0);
+}
+
+JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
+{
+    static const JNINativeMethod methods[] = {
+        {"start", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", (void *)n_start},
+        {"count", "(I)I", (void *)n_count},
+        {"origin", "(I)J", (void *)n_origin},
+        {"status", "(I)I", (void *)n_status},
+        {"line", "(II)Ljava/lang/String;", (void *)n_line},
+        {"spans", "(II)[I", (void *)n_spans},
+        {"scrolled", "(III)V", (void *)n_scrolled},
+        {"toggle", "(I)V", (void *)n_toggle},
+        {"closeAsked", "()V", (void *)n_close_asked},
+    };
+    JNIEnv *e;
+    jclass  cls;
+
+    (void)reserved;
+    if ((*vm)->GetEnv(vm, (void **)&e, JNI_VERSION_1_6) != JNI_OK)
+        return JNI_ERR;
+    cls = (*e)->FindClass(e, "com/quevu/Core");
+    if (!cls || (*e)->RegisterNatives(e, cls, methods, sizeof methods / sizeof *methods) != JNI_OK)
+        return JNI_ERR;
+    return JNI_VERSION_1_6;
+}
