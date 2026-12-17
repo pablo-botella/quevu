@@ -29,6 +29,12 @@ final class Core {
     static final int BLINK = 1, HOLLOW = 2;
     static final int VERB_DISABLED = 1;
     static final int MENU_SEPARATOR = 1, MENU_CHECKED = 2, MENU_DISABLED = 4, MENU_SUBMENU = 8;
+    // QUEVU_TEXT_*, there too.
+    static final int TEXT_HISTORY_OFFER = 5, TEXT_LOOKING = 6, TEXT_FIND_CUE = 7, TEXT_FROM = 8, TEXT_TO = 9,
+            TEXT_HISTORY = 10, TEXT_MENU_HOLD = 11, TEXT_MENU_COPY = 12, TEXT_MENU_FIND = 13,
+            TEXT_MENU_FIND_OLDER = 14, TEXT_MENU_FIND_NEWER = 15, TEXT_MENU_TIME = 16;
+    // NEWS_LIVE and the rest, in qv_win_android.c.
+    static final int NEWS_LIVE = 2, NEWS_OTHERS = 4, NEWS_PLACE = 8;
     // QUEVU_KEY_* and QUEVU_MOD_*, in quevu_guest.h.
     static final int KEY_ENTER = 1, KEY_ESCAPE = 2, KEY_TAB = 3, KEY_F3 = 4, KEY_FIND = 5, KEY_BACK = 6;
     static final int MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4;
@@ -83,8 +89,14 @@ final class Core {
         String title;
         String note = "";
         boolean unseen;
-        // A console.
+        // A console: the time of each line, and what is asked of it.
         boolean time;
+        boolean searching, rangeOpen;
+        String query = "";
+        long since, until; // in milliseconds; 0: no limit
+        // The lines being picked, by the number that stays with each.
+        boolean picking;
+        long anchor, caret;
         // Where its view is: the first line in sight, by a number that stays
         // with the line, and how far up it is. Each new screen begins here.
         long at;
@@ -181,8 +193,16 @@ final class Core {
     static native String line(int tab, int i);
     static native int[] spans(int tab, int i);
     static native long time(int tab, int i);
-    static native void scrolled(int tab, int first, int rows);
-    static native void toggle(int tab);
+    static native boolean marked(int tab, int i);
+    static native int top(int tab);
+    static native void rows(int tab, int n);
+    static native void scrolled(int tab, int first);
+    static native void hold(int tab, boolean orFollow);
+    static native void find(int tab, String text, boolean newer, long since, long until, String looking);
+    static native String searched(int tab);
+    static native void searchOver(int tab);
+    static native boolean offered(int tab);
+    static native int history(int tab);
     static native void controlVerb(int control, int verb);
     static native void tabVerb(int tab, int verb);
     static native void menu(int item);
@@ -213,6 +233,11 @@ final class Core {
 
     static String textOf(int id) {
         return texts[id] == null ? "" : texts[id];
+    }
+
+    /** The same, of an entry of a menu: without what is for a keyboard. */
+    static String wordsOf(int id) {
+        return Menus.words(textOf(id));
     }
 
     // Called from qv_win_android.c.
@@ -265,7 +290,7 @@ final class Core {
         Tab t = find(id);
         if (t != null && t.time != on) {
             t.time = on;
-            refresh(id);
+            refresh(id, 0);
         }
     }
 
@@ -334,7 +359,7 @@ final class Core {
         if (t != null) {
             t.note = note;
             if (screen != null && id == front)
-                screen.showStrip();
+                screen.showNote();
         }
     }
 
@@ -433,7 +458,7 @@ final class Core {
         if (id >= 0 && id < texts.length) {
             texts[id] = text;
             if (screen != null)
-                screen.showStrip();
+                screen.showTexts();
         }
     }
 
@@ -473,15 +498,21 @@ final class Core {
             screen.finishActivity(request);
     }
 
-    /** The lines of a console changed. */
-    static void refresh(int id) {
+    /** Something changed in a console, and what. */
+    static void refresh(int id, int news) {
+        Tab t = find(id);
+        if (t == null)
+            return;
+        if ((news & NEWS_OTHERS) != 0)
+            t.picking = false;
+        if ((news & NEWS_PLACE) != 0) {
+            t.at = origin(id) + top(id);
+            t.offset = 0;
+        }
         if (id == front) {
             if (screen != null)
                 screen.showLines();
-            return;
-        }
-        Tab t = find(id);
-        if (t != null && !t.unseen && status(id) == FOLLOWING) {
+        } else if ((news & NEWS_LIVE) != 0 && !t.unseen) {
             t.unseen = true;
             if (screen != null)
                 screen.showTabs();

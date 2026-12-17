@@ -207,7 +207,6 @@ func classesOf(o options, env []string) (dex []string, program string, err error
 	return dex, program, nil
 }
 
-// manifestOf writes the manifest.
 // manifestOf writes the manifest. What runs without a screen is in it only
 // when asked for: a package that does not need it does not say it may.
 func manifestOf(o options, program string) string {

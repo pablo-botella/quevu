@@ -52,8 +52,15 @@ func quevuAndroidMain(files, cache, zone, args *C.char) {
 	}()
 }
 
-// On a phone there are no keys to speak of.
+// On a phone there are no keys to speak of, and little room.
 func init() {
 	defaultTexts[TextPaused] = "Held. Play goes back to the live output"
 	defaultTexts[TextPausedFull] = "Held: it fell behind. Play goes back to the live output"
+	defaultTexts[TextHistoryOffer] = "This is the oldest recent output. There is a history"
+	defaultTexts[TextFound] = "Found %[1]q at %[2]s. The arrows look for the next one"
+	defaultTexts[TextFindHistory] = "No %[1]q in recent output (%[2]d lines). The history has not been searched"
+	defaultTexts[TextFindMoreOlder] = "No %[1]q in %[2]d lines. The up arrow looks further back"
+	defaultTexts[TextFindMoreNewer] = "No %[1]q in %[2]d lines. The down arrow keeps looking"
+	defaultTexts[TextFindMoreOlderAt] = "No %[1]q in %[2]d lines, back to %[3]s. The up arrow looks further back"
+	defaultTexts[TextFindMoreNewerAt] = "No %[1]q in %[2]d lines, up to %[3]s. The down arrow keeps looking"
 }

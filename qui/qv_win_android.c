@@ -13,8 +13,6 @@
  * phone is turned, or when it is short of memory. The window does not go
  * with it. What it holds lives here and in the static part of the Java
  * side, and each new screen is filled from there.
- *
- * Not yet: searches and the history are taken from the queue and not shown.
  */
 #include <android/log.h>
 #include <android/looper.h>
@@ -37,11 +35,27 @@
 /* In door_android.go. */
 extern void quevuAndroidMain(char *files, char *cache, char *zone, char *args);
 
+/* What the screen has to know of a console that changed; in Core.java too. */
+enum {
+    NEWS = 1,
+    NEWS_LIVE = 2,   /* there is output nobody has seen                  */
+    NEWS_OTHERS = 4, /* the lines are others: no place in them is good   */
+    NEWS_PLACE = 8   /* the model says which one is the first in sight   */
+};
+
 typedef struct console {
     struct console *next;
     uint32_t        id;
     qv_console      m;
-    int             dirty; /* changed since the screen was told */
+    int             news;         /* since the screen was told                  */
+    uint16_t       *find_status;  /* how the last step of a search went         */
+    uint64_t        find_resume;  /* where the next step starts, if asked again */
+    char           *last_query;   /* and what "again" means                     */
+    int             last_newer;
+    int64_t         last_since, last_until;
+    int             find_offer;   /* a search ran out of recent output          */
+    int             find_history; /* the user allowed searches into the history */
+    int             was_following;
 } console;
 
 /* The Java side: the class and what is called in it. */
@@ -140,10 +154,40 @@ static void console_drop(uint32_t id)
         if (c->id == id) {
             *p = c->next;
             qv_console_free(&c->m);
+            free(c->find_status);
+            free(c->last_query);
             free(c);
             return;
         }
     }
+}
+
+static void say(console *k, uint16_t *status)
+{
+    free(k->find_status);
+    k->find_status = status;
+}
+
+/* With the search goes any leave to look into the history. */
+static void search_over(console *k)
+{
+    say(k, NULL);
+    k->find_resume = 0;
+    k->find_offer = 0;
+    k->find_history = 0;
+}
+
+/*
+ * The console changed. Back on the live output, the search is over. Only
+ * on the way back: one made while following has things to say too.
+ */
+static void changed(console *k, int news)
+{
+    int following = k->m.status == QV_FOLLOWING;
+    if (following && !k->was_following)
+        search_over(k);
+    k->was_following = following;
+    k->news |= NEWS | news;
 }
 
 /* ---- what the host asks for ---- */
@@ -215,17 +259,31 @@ static int apply(qv_cmd *c)
         break;
     case QV_DELIVER:
         if ((k = find(c->id)) != NULL) {
+            int news = c->a == QUEVU_OP_LIVE && c->nlines ? NEWS_LIVE : c->a == QUEVU_OP_FOLLOW ? NEWS_OTHERS : 0;
             qv_console_deliver(&k->m, c->a, c->full, c->lines, c->nlines);
             c->nlines = 0;
-            k->dirty = 1;
+            if (c->a == QUEVU_OP_BEFORE)
+                qv_console_offer_history(&k->m, c->history);
+            changed(k, news);
         }
         break;
     case QV_GOTO:
         if ((k = find(c->id)) != NULL) {
+            int64_t origin = k->m.origin;
+            size_t  held = k->m.len;
             qv_console_goto(&k->m, c->lines, c->nlines, c->seq, c->history, &rs);
             c->nlines = 0;
-            k->dirty = 1;
+            changed(k, NEWS_PLACE | (k->m.origin != origin || k->m.len != held ? NEWS_OTHERS : 0));
             ask_all(k->id, &rs);
+        }
+        break;
+    case QV_FIND_STATUS:
+        if ((k = find(c->id)) != NULL) {
+            say(k, c->text);
+            c->text = NULL;
+            k->find_resume = c->seq;
+            k->find_offer = c->history;
+            changed(k, 0);
         }
         break;
     case QV_CONSOLE_TIME:
@@ -297,9 +355,10 @@ static void drain(int starting)
         return;
     /* The list on the screen hears of a change before it draws again. */
     for (k = consoles; k; k = k->next) {
-        if (k->dirty) {
-            k->dirty = 0;
-            (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_refresh, (jint)k->id);
+        if (k->news) {
+            jint news = k->news;
+            k->news = 0;
+            (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_refresh, (jint)k->id, news);
             qv_java_check("quevu: refresh");
         }
     }
@@ -445,7 +504,7 @@ static void n_start(JNIEnv *e, jclass cls, jobject app, jstring files, jstring c
     j_tab_remove = qv_java_method("tabRemove", "(I)V");
     j_tab_note = qv_java_method("tabNote", "(ILjava/lang/String;)V");
     j_text = qv_java_method("text", "(ILjava/lang/String;)V");
-    j_refresh = qv_java_method("refresh", "(I)V");
+    j_refresh = qv_java_method("refresh", "(II)V");
     j_over = qv_java_method("over", "()V");
     j_show = qv_java_method("show", "(Z)V");
     j_time = qv_java_method("consoleTime", "(IZ)V");
@@ -521,30 +580,153 @@ static jintArray n_spans(JNIEnv *e, jclass cls, jint id, jint i)
     return out;
 }
 
-/* The finger moved the list: its first line, and how many are in sight. */
-static void n_scrolled(JNIEnv *e, jclass cls, jint id, jint first, jint rows)
+/* How many lines are in sight. */
+static void n_rows(JNIEnv *e, jclass cls, jint id, jint rows)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    if (k && rows > 0)
+        qv_console_set_rows(&k->m, (size_t)rows);
+}
+
+/* The finger moved the list: this is its first line now. */
+static void n_scrolled(JNIEnv *e, jclass cls, jint id, jint first)
 {
     console *k = find((uint32_t)id);
     qv_reqs  rs;
     (void)e, (void)cls;
-    if (!k || first < 0 || rows <= 0)
+    if (!k || first < 0)
         return;
-    qv_console_set_rows(&k->m, (size_t)rows);
     qv_console_scroll_to(&k->m, (size_t)first, &rs);
     ask_all(k->id, &rs);
+    k->was_following = k->m.status == QV_FOLLOWING;
 }
 
-/* Holds the view if it follows, and lets it follow if it is held. */
-static void n_toggle(JNIEnv *e, jclass cls, jint id)
+/* The first line in sight, as the model has it. */
+static jint n_top(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    return k ? (jint)k->m.top : 0;
+}
+
+/* Holds the view if it follows; otherwise lets it follow, if asked to. */
+static void n_hold(JNIEnv *e, jclass cls, jint id, jboolean or_follow)
 {
     console *k = find((uint32_t)id);
     qv_req   r;
     (void)e, (void)cls;
     if (!k)
         return;
-    if (!qv_console_pause(&k->m, &r))
+    if (!qv_console_pause(&k->m, &r)) {
+        if (!or_follow)
+            return;
         r = qv_console_follow(&k->m);
+    }
     ask(k->id, &r);
+    k->was_following = k->m.status == QV_FOLLOWING;
+}
+
+/*
+ * One step of a search, from where the last one stopped if the question is
+ * the same. It runs in the program, and never to the end of the log by
+ * itself: each step has a limit, and going on is for the user to say.
+ * looking is what the strip says meanwhile.
+ */
+static void n_find(JNIEnv *e, jclass cls, jint id, jstring text, jboolean newer, jlong since, jlong until,
+                   jstring looking)
+{
+    console     *k = find((uint32_t)id);
+    const jchar *p;
+    char        *query;
+    uint16_t    *said;
+    uint64_t     from;
+    jsize        n;
+    int          same, history;
+
+    (void)cls;
+    if (!k || !up)
+        return;
+    p = (*e)->GetStringChars(e, text, NULL);
+    query = qv_wide_to_utf8(p, (size_t)(*e)->GetStringLength(e, text), NULL);
+    (*e)->ReleaseStringChars(e, text, p);
+    same = k->last_query && !strcmp(k->last_query, query) && k->last_newer == newer && k->last_since == since &&
+           k->last_until == until;
+    from = k->find_resume && same ? k->find_resume : qv_console_find_from(&k->m, newer);
+    free(k->last_query);
+    k->last_query = strdup(query);
+    k->last_newer = newer;
+    k->last_since = since;
+    k->last_until = until;
+    k->find_resume = 0;
+    k->find_offer = 0;
+    n = (*e)->GetStringLength(e, looking);
+    said = qv_alloc(((size_t)n + 1) * sizeof *said);
+    (*e)->GetStringRegion(e, looking, 0, n, said);
+    say(k, said);
+    /*
+     * The history is searched only if the user opened it here, by scrolling
+     * into it or by accepting it for a search.
+     */
+    history = k->find_history || k->m.in_history;
+    qv_set_find(k->id, query, since, until); /* the queue keeps the text */
+    qv_emit(QUEVU_EV_CONSOLE_FIND, k->id, (newer ? 1u : 0u) | (history ? 2u : 0u), 0, from);
+}
+
+/* How the search goes, or null if there is none. */
+static jstring n_searched(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)cls;
+    return k && k->find_status && k->find_status[0]
+               ? (*e)->NewString(e, k->find_status, (jsize)qv_wlen(k->find_status))
+               : NULL;
+}
+
+static void n_search_over(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    if (k)
+        search_over(k);
+}
+
+/* Whether there is a history to open, for the view or for the search. */
+static jboolean n_offered(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    (void)e, (void)cls;
+    return k && (k->m.history_offered || k->find_offer);
+}
+
+/*
+ * The user opens it. Returns what is left to do: 1, the last search again
+ * towards older lines; 2, towards newer ones; 0, nothing.
+ */
+static jint n_history(JNIEnv *e, jclass cls, jint id)
+{
+    console *k = find((uint32_t)id);
+    qv_req   r;
+    (void)e, (void)cls;
+    if (!k)
+        return 0;
+    if (k->find_offer) {
+        k->find_history = 1;
+        k->find_offer = 0;
+        return k->last_newer ? 2 : 1;
+    }
+    if (qv_console_request_history(&k->m, &r))
+        ask(k->id, &r);
+    return 0;
+}
+
+/* Whether a line is the one a search found. */
+static jboolean n_marked(JNIEnv *e, jclass cls, jint id, jint i)
+{
+    console       *k = find((uint32_t)id);
+    const qv_line *l = line_at(id, i);
+    (void)e, (void)cls;
+    return l && l->seq && k->m.has_mark && k->m.mark == l->seq;
 }
 
 /* When a line entered its log, in milliseconds; 0 for a note. */
@@ -588,8 +770,16 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
         {"status", "(I)I", (void *)n_status},
         {"line", "(II)Ljava/lang/String;", (void *)n_line},
         {"spans", "(II)[I", (void *)n_spans},
-        {"scrolled", "(III)V", (void *)n_scrolled},
-        {"toggle", "(I)V", (void *)n_toggle},
+        {"rows", "(II)V", (void *)n_rows},
+        {"scrolled", "(II)V", (void *)n_scrolled},
+        {"top", "(I)I", (void *)n_top},
+        {"hold", "(IZ)V", (void *)n_hold},
+        {"find", "(ILjava/lang/String;ZJJLjava/lang/String;)V", (void *)n_find},
+        {"searched", "(I)Ljava/lang/String;", (void *)n_searched},
+        {"searchOver", "(I)V", (void *)n_search_over},
+        {"offered", "(I)Z", (void *)n_offered},
+        {"history", "(I)I", (void *)n_history},
+        {"marked", "(II)Z", (void *)n_marked},
         {"time", "(II)J", (void *)n_time},
         {"controlVerb", "(II)V", (void *)n_control_verb},
         {"tabVerb", "(II)V", (void *)n_tab_verb},

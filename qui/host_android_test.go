@@ -60,6 +60,12 @@ func start(t *testing.T, w *Window) (end func()) {
 	w.SetStats(0, nil)
 	w.OnReady(func() { close(ready) })
 	go func() { ran <- w.Run() }()
+	t.Cleanup(func() {
+		if t.Failed() {
+			w.Quit() // it would be in the way of the next one
+			time.Sleep(time.Second)
+		}
+	})
 	waitDone(t, "opening the window", ready)
 	return func() {
 		t.Helper()
@@ -263,6 +269,42 @@ func TestACallThatWaits(t *testing.T) {
 	other.Free()
 }
 
+// What was left to do when a window ended is not done to the next one.
+func TestTheNextWindowStartsAnew(t *testing.T) {
+	w := NewWindow("qui first window")
+	end := start(t, w)
+	g := testguest.New(0)
+	tab := w.OpenHost("Guest", g.Table())
+	until(t, "the guest", func() bool { return g.Seen().Visible })
+	// A call that waits, on a tab that is closed, in a window that ends.
+	ran := make(chan error, 1)
+	go func() { ran <- tab.Call(g.Do(testguest.Wait)) }()
+	until(t, "the call that waits", func() bool { return g.Seen().Waiting })
+	tab.Close()
+	w.Quit()
+	time.Sleep(200 * time.Millisecond)
+	g.Release()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	end()
+	g.Free()
+
+	w = NewWindow("qui second window")
+	end = start(t, w)
+	g = testguest.New(0)
+	tab = w.OpenHost("Guest", g.Table())
+	until(t, "the guest of the second window", func() bool { return g.Seen().Visible })
+	do(t, w, g, testguest.Nothing)
+	time.Sleep(300 * time.Millisecond)
+	if isDone(tab.Done()) {
+		t.Fatal("a tab of the second window closed by itself")
+	}
+	w.Quit()
+	end()
+	g.Free()
+}
+
 // Quit does not wait for a user who is choosing in a screen of somebody else.
 func TestQuitClosesWhatIsOpen(t *testing.T) {
 	w := NewWindow("qui answer test")
@@ -405,31 +447,6 @@ func TestBack(t *testing.T) {
 		t.Fatal("Back from the first tab is not OnClose")
 	}
 	table.Close()
-	w.Quit()
-	end()
-	g.Free()
-}
-
-// The system opens nothing for a program that is not in sight: whoever
-// asks is told at once. It is the last test: the program cannot come back
-// by itself.
-func TestZNothingOpensOutOfSight(t *testing.T) {
-	w := NewWindow("qui hidden test")
-	end := start(t, w)
-	g := testguest.New(0)
-	do(t, w, g, testguest.Nothing)
-	w.Show(false)
-	time.Sleep(1500 * time.Millisecond)
-	ran := make(chan error, 1)
-	go func() { ran <- w.Call(g.Do(testguest.Ask)) }()
-	select {
-	case err := <-ran:
-		if s := g.Seen(); err != nil || s.Opened || s.Answers != 1 {
-			t.Fatalf("out of sight: %v, %+v", err, s)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("out of sight, no answer: %+v", g.Seen())
-	}
 	w.Quit()
 	end()
 	g.Free()

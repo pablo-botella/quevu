@@ -9,7 +9,10 @@ import android.view.View;
 import android.widget.PopupMenu;
 import java.util.ArrayList;
 
-/** The menu of the program, behind the button with three dots. */
+/**
+ * The menu behind the button with three dots: what can be asked of the
+ * console in front, and what the program has.
+ */
 final class Menus {
     private Menus() {
     }
@@ -32,19 +35,61 @@ final class Menus {
         return out;
     }
 
-    static boolean any() {
-        return !under(0).isEmpty();
+    static boolean any(Core.Tab front) {
+        return front != null && front.isConsole() || !under(0).isEmpty();
     }
 
-    static void open(final Screen screen, View button) {
+    static void open(final Screen screen, View button, Core.Tab front) {
         PopupMenu p = new PopupMenu(screen, button);
         Menu m = p.getMenu();
+        if (front != null && front.isConsole())
+            console(screen, m, front);
         ArrayList<Core.Item> top = under(0);
         // A bar with one menu in it is that menu.
         if (top.size() == 1 && (top.get(0).attrs & Core.MENU_SUBMENU) != 0)
             top = under(top.get(0).id);
         fill(screen, m, top, 0);
         p.show();
+    }
+
+    /** The words are the program's: an entry it gave none to is left out. */
+    private static void console(final Screen screen, Menu m, final Core.Tab t) {
+        entry(m, Core.TEXT_MENU_HOLD, new Runnable() {
+            @Override
+            public void run() {
+                Core.hold(t.id, true);
+                screen.showNote();
+            }
+        });
+        entry(m, Core.TEXT_MENU_FIND, new Runnable() {
+            @Override
+            public void run() {
+                screen.openSearch();
+            }
+        });
+        MenuItem time = entry(m, Core.TEXT_MENU_TIME, new Runnable() {
+            @Override
+            public void run() {
+                Core.consoleTime(t.id, !t.time);
+            }
+        });
+        if (time != null)
+            time.setCheckable(true).setChecked(t.time);
+    }
+
+    private static MenuItem entry(Menu m, int text, final Runnable chosen) {
+        String words = Core.wordsOf(text);
+        if (words.isEmpty())
+            return null;
+        MenuItem i = m.add(Menu.NONE, Menu.NONE, Menu.NONE, words);
+        i.setOnMenuItemClickListener(new MenuItem.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(MenuItem item) {
+                chosen.run();
+                return true;
+            }
+        });
+        return i;
     }
 
     private static void fill(final Screen screen, Menu m, ArrayList<Core.Item> items, int depth) {

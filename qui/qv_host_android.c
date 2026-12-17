@@ -398,6 +398,7 @@ void qv_host_over(void)
     }
     front = 0;
     closing = 0;
+    tab_closes = 0;
 }
 
 /* ---- called from Java ---- */
