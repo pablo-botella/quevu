@@ -13,8 +13,8 @@
  * with it. What it holds lives here and in the static part of the Java
  * side, and each new screen is filled from there.
  *
- * So far: tabs with a console. Tables of controls, menus and searches are
- * taken from the queue and not shown.
+ * Not yet: searches, the history and the tabs of guests are taken from the
+ * queue and not shown.
  */
 #include <android/log.h>
 #include <android/looper.h>
@@ -47,9 +47,10 @@ typedef struct console {
 
 /* The Java side: the class and what is called in it. */
 static JNIEnv   *env; /* of the main thread, and only for it */
-static jclass    java;
+static jclass    java, jstring_class;
 static jmethodID j_open, j_close, j_console_add, j_tab_title, j_tab_select, j_tab_remove, j_tab_note, j_text,
-    j_refresh, j_over;
+    j_refresh, j_over, j_show, j_time, j_controls_add, j_tab_verbs, j_control_add, j_control_state,
+    j_control_remove, j_menu_add, j_menu_set, j_menu_remove;
 
 static int      wake_fd[2] = {-1, -1};
 static console *consoles;
@@ -83,6 +84,30 @@ static jstring jtext(const uint16_t *s)
     if (!s)
         s = none;
     return (*env)->NewString(env, s, (jsize)qv_wlen(s));
+}
+
+static jobjectArray jlabels(const qv_verbs *vs)
+{
+    jobjectArray a = (*env)->NewObjectArray(env, (jsize)vs->n, jstring_class, NULL);
+    uint32_t     i;
+    for (i = 0; a && i < vs->n; i++) {
+        jstring s = jtext(vs->v[i].label);
+        (*env)->SetObjectArrayElement(env, a, (jsize)i, s);
+        (*env)->DeleteLocalRef(env, s);
+    }
+    return a;
+}
+
+/* What tells the verbs apart: the number and the attributes of each. */
+static jintArray jmarks(const qv_verbs *vs)
+{
+    jintArray a = (*env)->NewIntArray(env, (jsize)(vs->n * 2));
+    uint32_t  i;
+    for (i = 0; a && i < vs->n; i++) {
+        jint v[2] = {(jint)vs->v[i].id, (jint)vs->v[i].attrs};
+        (*env)->SetIntArrayRegion(env, a, (jsize)(i * 2), 2, v);
+    }
+    return a;
 }
 
 static console *find(uint32_t id)
@@ -168,6 +193,37 @@ static int apply(qv_cmd *c)
             k->dirty = 1;
             ask_all(k->id, &rs);
         }
+        break;
+    case QV_CONSOLE_TIME:
+        (*env)->CallStaticVoidMethod(env, java, j_time, (jint)c->id, (jboolean)(c->full != 0));
+        break;
+    case QV_CONTROLS_ADD:
+        (*env)->CallStaticVoidMethod(env, java, j_controls_add, (jint)c->id, jtext(c->text), (jint)c->weight);
+        break;
+    case QV_TAB_VERBS:
+        (*env)->CallStaticVoidMethod(env, java, j_tab_verbs, (jint)c->id, jmarks(&c->verbs), jlabels(&c->verbs));
+        break;
+    case QV_CONTROL_ADD:
+        (*env)->CallStaticVoidMethod(env, java, j_control_add, (jint)c->tab, (jint)c->id, jtext(c->text));
+        break;
+    case QV_CONTROL_STATE:
+        (*env)->CallStaticVoidMethod(env, java, j_control_state, (jint)c->id, (jint)c->a, (jint)c->b, jtext(c->text),
+                                     jmarks(&c->verbs), jlabels(&c->verbs));
+        break;
+    case QV_CONTROL_REMOVE:
+        (*env)->CallStaticVoidMethod(env, java, j_control_remove, (jint)c->id);
+        break;
+    case QV_MENU_ADD:
+        (*env)->CallStaticVoidMethod(env, java, j_menu_add, (jint)c->id, (jint)c->tab, jtext(c->text), (jint)c->b);
+        break;
+    case QV_MENU_SET:
+        (*env)->CallStaticVoidMethod(env, java, j_menu_set, (jint)c->id, jtext(c->text), (jint)c->b);
+        break;
+    case QV_MENU_REMOVE:
+        (*env)->CallStaticVoidMethod(env, java, j_menu_remove, (jint)c->id);
+        break;
+    case QV_SHOW:
+        (*env)->CallStaticVoidMethod(env, java, j_show, (jboolean)(c->full != 0));
         break;
     case QV_QUIT:
         return 1;
@@ -349,6 +405,7 @@ static void n_start(JNIEnv *e, jclass cls, jstring files, jstring cache, jstring
         return;
     env = e;
     java = (*e)->NewGlobalRef(e, cls);
+    jstring_class = (*e)->NewGlobalRef(e, (*e)->FindClass(e, "java/lang/String"));
 #define M(var, name, sig) var = (*e)->GetStaticMethodID(e, cls, name, sig)
     M(j_open, "open", "(Ljava/lang/String;)V");
     M(j_close, "close", "()V");
@@ -360,6 +417,16 @@ static void n_start(JNIEnv *e, jclass cls, jstring files, jstring cache, jstring
     M(j_text, "text", "(ILjava/lang/String;)V");
     M(j_refresh, "refresh", "(I)V");
     M(j_over, "over", "()V");
+    M(j_show, "show", "(Z)V");
+    M(j_time, "consoleTime", "(IZ)V");
+    M(j_controls_add, "controlsAdd", "(ILjava/lang/String;I)V");
+    M(j_tab_verbs, "tabVerbs", "(I[I[Ljava/lang/String;)V");
+    M(j_control_add, "controlAdd", "(IILjava/lang/String;)V");
+    M(j_control_state, "controlState", "(IIILjava/lang/String;[I[Ljava/lang/String;)V");
+    M(j_control_remove, "controlRemove", "(I)V");
+    M(j_menu_add, "menuAdd", "(IILjava/lang/String;I)V");
+    M(j_menu_set, "menuSet", "(ILjava/lang/String;I)V");
+    M(j_menu_remove, "menuRemove", "(I)V");
 #undef M
     check("quevu: its own methods");
     catch_output();
@@ -451,11 +518,34 @@ static void n_toggle(JNIEnv *e, jclass cls, jint id)
     ask(k->id, &r);
 }
 
-static void n_close_asked(JNIEnv *e, jclass cls)
+/* When a line entered its log, in milliseconds; 0 for a note. */
+static jlong n_time(JNIEnv *e, jclass cls, jint id, jint i)
+{
+    const qv_line *l = line_at(id, i);
+    (void)e, (void)cls;
+    return l && l->seq ? (jlong)(l->time_ns / 1000000) : 0;
+}
+
+/* A verb was pressed, of a control or of a tab, or a menu entry chosen. */
+static void n_control_verb(JNIEnv *e, jclass cls, jint control, jint verb)
 {
     (void)e, (void)cls;
     if (up)
-        qv_emit(QUEVU_EV_CLOSE, 0, 0, 0, 0);
+        qv_emit(QUEVU_EV_CONTROL_VERB, (uint32_t)control, (uint32_t)verb, 0, 0);
+}
+
+static void n_tab_verb(JNIEnv *e, jclass cls, jint tab, jint verb)
+{
+    (void)e, (void)cls;
+    if (up)
+        qv_emit(QUEVU_EV_TAB_VERB, (uint32_t)tab, (uint32_t)verb, 0, 0);
+}
+
+static void n_menu(JNIEnv *e, jclass cls, jint item)
+{
+    (void)e, (void)cls;
+    if (up)
+        qv_emit(QUEVU_EV_MENU, (uint32_t)item, 0, 0, 0);
 }
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
@@ -469,7 +559,10 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
         {"spans", "(II)[I", (void *)n_spans},
         {"scrolled", "(III)V", (void *)n_scrolled},
         {"toggle", "(I)V", (void *)n_toggle},
-        {"closeAsked", "()V", (void *)n_close_asked},
+        {"time", "(II)J", (void *)n_time},
+        {"controlVerb", "(II)V", (void *)n_control_verb},
+        {"tabVerb", "(II)V", (void *)n_tab_verb},
+        {"menu", "(I)V", (void *)n_menu},
     };
     JNIEnv *e;
     jclass  cls;

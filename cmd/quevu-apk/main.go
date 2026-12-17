@@ -130,7 +130,8 @@ func build(id, name string, version int, out, arch, sdk, key, pkg string) error 
 const manifestText = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">
   <uses-permission android:name="android.permission.INTERNET"/>
-  <application android:label="%s" android:allowBackup="false" android:hasCode="true">
+  <application android:label="%s" android:allowBackup="false" android:hasCode="true"
+      android:enableOnBackInvokedCallback="true">
     <activity android:name="com.quevu.Screen" android:exported="true" android:launchMode="singleTask">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>

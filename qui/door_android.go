@@ -45,3 +45,9 @@ func quevuAndroidMain(files, cache, zone *C.char) {
 		C.qv_android_over()
 	}()
 }
+
+// On a phone there are no keys to speak of.
+func init() {
+	defaultTexts[TextPaused] = "Held. Play goes back to the live output"
+	defaultTexts[TextPausedFull] = "Held: it fell behind. Play goes back to the live output"
+}
