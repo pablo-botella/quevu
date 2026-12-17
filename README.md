@@ -1,5 +1,7 @@
 # quevu
 
+Starts and stops the pieces of a program in order, gives each one a log of its own, and shows it all in a window.
+
 The kernel of **quevu**, a control panel for Go applications (the name
 comes from *queue view*): the hub and the contracts every other `quevu-*`
 module is built on. Whatever brings a visual part or a transport is a
@@ -57,15 +59,15 @@ module of its own, taken only by who needs it:
 
 | Module | What it is |
 |---|---|
-| `quevu` | `quevu/qkernel`: contracts, the hub (`qkernel.QHub`), the router of the standard logger (`qkernel.LogRouter`) and lifecycle coordination; `quevu/qpanel`, the screen of a log; `quevu/qtxt`, a log in a text file and its stored-data provider; and `quevu/qui`, the window, built into the executable (this module) |
-| `quevu-sql` | Persistent writers over SQL databases (SQLite, MySQL), and their stored-data providers |
-| `quevu-syslog` | The system log as a queue: a writer that writes to it and an input that reads from it (Windows Event Log) |
-| `quevu-pipe` | Input: a program's standard output, through a pipe, into a log |
-| `quevu-sqs` | Amazon SQS, as a writer and as an input |
-| `quevu-pubsub` | Google Cloud Pub/Sub, as a writer and as an input |
-| `quevu-forward` | A log sent to another machine: a forwarder with a durable spool, and its receiver |
-| `quevu-wire` | A panel served over a local connection, for a separate controller |
-| `quevu-examples` | A small application that shows all of the above at work, and `quevuctl`, the panel for an application running elsewhere |
+| `quevu` | Starts and stops the pieces of a program in order, gives each one a log of its own, and shows it all in a window. Its packages: `quevu/qkernel`: contracts, the hub (`qkernel.QHub`), the router of the standard logger (`qkernel.LogRouter`) and lifecycle coordination; `quevu/qpanel`, the screen of a log; `quevu/qtxt`, a log in a text file and its stored-data provider; and `quevu/qui`, the window, built into the executable (this module) |
+| `quevu-sql` | Keeps a log in a SQL database (SQLite, MySQL) and reads it back. |
+| `quevu-syslog` | Writes a log to the system log, or reads the system log into one (Windows only for now). |
+| `quevu-pipe` | Puts what another program prints into a log. |
+| `quevu-sqs` | Sends a log to an Amazon SQS queue, or reads a queue into a log. |
+| `quevu-pubsub` | Sends a log to Google Cloud Pub/Sub, or reads a subscription into a log. |
+| `quevu-forward` | Sends a log to a program on another machine, and keeps on disk what could not be sent yet. |
+| `quevu-wire` | Shows and operates the panel of a program from another process on the same machine. |
+| `quevu-examples` | A demo application, and `quevuctl`, a window to operate a program that runs without one. |
 
 ## Lifecycle
 

@@ -6,6 +6,8 @@ mkskill:
 
 # quevu
 
+Starts and stops the pieces of a program in order, gives each one a log of its own, and shows it all in a window.
+
 The kernel of **quevu**, a control panel for Go applications (the name
 comes from *queue view*): the hub and the contracts every other `quevu-*`
 module is built on. Whatever brings a visual part or a transport is a
