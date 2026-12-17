@@ -75,16 +75,24 @@ public final class Screen extends Activity {
             lightBars();
         Core.screen = this;
         Core.load(getFilesDir().getPath(), getCacheDir().getPath(), TimeZone.getDefault().getID());
+        Background.screenHere(this);
         rebuild();
     }
 
     @Override
     protected void onDestroy() {
         if (Core.screen == this)
+            Background.screenGone();
+        if (Core.screen == this)
             Core.screen = null;
         super.onDestroy();
         if (Core.ended)
             System.exit(0);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        Background.permission(this, request, results);
     }
 
     /** Back goes to the first tab, and from there out of the screen. */

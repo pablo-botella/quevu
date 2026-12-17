@@ -40,19 +40,20 @@ func main() {
 	out := flag.String("o", "app.apk", "file to write")
 	arch := flag.String("arch", "arm64", "processors, with commas: arm64, amd64 (the emulator)")
 	sdk := flag.String("sdk", os.Getenv("ANDROID_HOME"), "folder of the Android SDK")
+	background := flag.String("background", "", "lets the program run without a screen, if the user agrees (package qandroid); says what for")
 	key := flag.String("key", "", "keystore to sign with; its password is read from QUEVU_APK_PASS")
 	flag.Parse()
 	if flag.NArg() != 1 || *sdk == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := build(*id, *name, *version, *out, *arch, *sdk, *key, flag.Arg(0)); err != nil {
+	if err := build(*id, *name, *version, *out, *arch, *sdk, *key, *background, flag.Arg(0)); err != nil {
 		fmt.Fprintln(os.Stderr, "quevu-apk:", err)
 		os.Exit(1)
 	}
 }
 
-func build(id, name string, version int, out, arch, sdk, key, pkg string) error {
+func build(id, name string, version int, out, arch, sdk, key, background, pkg string) error {
 	tools, err := newest(filepath.Join(sdk, "build-tools"))
 	if err != nil {
 		return err
@@ -92,7 +93,7 @@ func build(id, name string, version int, out, arch, sdk, key, pkg string) error 
 	}
 
 	manifest := filepath.Join(tmp, "AndroidManifest.xml")
-	if err := os.WriteFile(manifest, []byte(fmt.Sprintf(manifestText, html.EscapeString(id), html.EscapeString(name))), 0o600); err != nil {
+	if err := os.WriteFile(manifest, []byte(manifestOf(id, name, background)), 0o600); err != nil {
 		return err
 	}
 	base := filepath.Join(tmp, "base.apk")
@@ -121,15 +122,30 @@ func build(id, name string, version int, out, arch, sdk, key, pkg string) error 
 		}
 		pass = "android"
 	}
-	sign := exec.Command(java, "-jar", filepath.Join(tools, "lib", "apksigner.jar"), "sign",
+	sign := exec.Command(java, "-jar", filepath.Join(tools, "lib", "apksigner.jar"), "sign", "--v4-signing-enabled", "false",
 		"--ks", key, "--ks-pass", "env:QUEVU_APK_PASS", out)
 	sign.Env = append(os.Environ(), "QUEVU_APK_PASS="+pass)
 	return run(sign)
 }
 
-const manifestText = `<?xml version="1.0" encoding="utf-8"?>
+// manifestOf writes the manifest. What runs without a screen is in it only
+// when asked for: a package that does not need it does not say it may.
+func manifestOf(id, name, background string) string {
+	permissions, service := "", ""
+	if background != "" {
+		permissions = `
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>`
+		service = fmt.Sprintf(`
+    <service android:name="com.quevu.Background" android:exported="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="%s"/>
+    </service>`, html.EscapeString(background))
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">
-  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.INTERNET"/>%s
   <application android:label="%s" android:allowBackup="false" android:hasCode="true"
       android:enableOnBackInvokedCallback="true">
     <activity android:name="com.quevu.Screen" android:exported="true" android:launchMode="singleTask">
@@ -137,10 +153,11 @@ const manifestText = `<?xml version="1.0" encoding="utf-8"?>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
-    </activity>
+    </activity>%s
   </application>
 </manifest>
-`
+`, html.EscapeString(id), permissions, html.EscapeString(name), service)
+}
 
 // pack adds the code to the package the resources came in. The libraries
 // go uncompressed: Android maps them from the package as they are.

@@ -80,6 +80,7 @@ final class Core {
             return;
         loaded = true;
         System.loadLibrary("quevu");
+        Background.load();
         start(files, cache, zone);
     }
 
@@ -323,6 +324,7 @@ final class Core {
     /** The program ended: first the screen goes, then the process. */
     static void over() {
         ended = true;
+        Background.end();
         if (screen != null)
             screen.finishAndRemoveTask();
         else
