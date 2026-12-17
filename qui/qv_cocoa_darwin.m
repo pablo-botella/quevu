@@ -2664,6 +2664,52 @@ static int64_t picked(NSTextField *box)
 }
 
 /*
+ * The keys every program of macOS has. There they come from the entries
+ * of two menus, Edit and the one of the program, which this window does
+ * not have: every word on it is the host's. Returns whether the key was
+ * one of them.
+ */
+- (BOOL)systemKey:(NSEvent *)ev
+{
+    NSString   *chars = [[ev charactersIgnoringModifiers] lowercaseString];
+    unichar     c = [chars length] > 0 ? [chars characterAtIndex:0] : 0;
+    NSUInteger  flags = [ev modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                             NSEventModifierFlagOption | NSEventModifierFlagShift);
+    SEL         does = NULL;
+
+    if (flags == NSEventModifierFlagCommand) {
+        switch (c) {
+        case 'q':
+        case 'w':
+            /* The same as the red button: the host decides. */
+            qv_emit(QUEVU_EV_CLOSE, 0, 0, 0, 0);
+            return YES;
+        case 'm':
+            [window miniaturize:nil];
+            return YES;
+        case 'h':
+            [NSApp hide:nil];
+            return YES;
+        default:
+            break;
+        }
+    }
+    /* The rest is for a box of text. */
+    if (![[window firstResponder] isKindOfClass:[NSText class]])
+        return NO;
+    if (flags == NSEventModifierFlagCommand)
+        does = c == 'x'   ? @selector(cut:)
+               : c == 'c' ? @selector(copy:)
+               : c == 'v' ? @selector(paste:)
+               : c == 'a' ? @selector(selectAll:)
+               : c == 'z' ? @selector(undo:)
+                          : NULL;
+    else if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && c == 'z')
+        does = @selector(redo:);
+    return does && [NSApp sendAction:does to:nil from:self];
+}
+
+/*
  * The keys of the search work wherever the keyboard is: in the console,
  * in the search box, on a tab. They are taken on the way in, so no view
  * has to know about them. Returns whether the key was one of them.
@@ -2678,7 +2724,7 @@ static int64_t picked(NSTextField *box)
 
     if (gone || [ev window] != window)
         return NO;
-    if ([self guestKey:ev])
+    if ([self guestKey:ev] || [self systemKey:ev])
         return YES;
     /* A guest that did not want it may still have a use for it inside. */
     if ([self current] >= 0 && tabs[[self current]].guest)
