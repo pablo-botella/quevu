@@ -260,6 +260,9 @@ static int apply(qv_cmd *c)
     case QV_DELIVER:
         if ((k = find(c->id)) != NULL) {
             int news = c->a == QUEVU_OP_LIVE && c->nlines ? NEWS_LIVE : c->a == QUEVU_OP_FOLLOW ? NEWS_OTHERS : 0;
+            /* A line found alone is placed again as its neighbours come. */
+            if (k->m.placing)
+                news |= NEWS_PLACE;
             qv_console_deliver(&k->m, c->a, c->full, c->lines, c->nlines);
             c->nlines = 0;
             if (c->a == QUEVU_OP_BEFORE)

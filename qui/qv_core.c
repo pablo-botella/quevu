@@ -610,6 +610,9 @@ static void moved(qv_console *c, size_t target, int older, int newer, qv_reqs *o
     uint64_t seq;
 
     out->n = 0;
+    /* Where the user takes the view, it stays. */
+    if (target != c->top)
+        c->placing = 0;
     if (following(c)) {
         /* Already at the end: there is nowhere newer to go. */
         if (!older)
@@ -714,6 +717,21 @@ uint64_t qv_console_find_from(const qv_console *c, int forward)
     return 0;
 }
 
+/*
+ * The line a search found goes a third down the view. When it came alone
+ * that waits for the lines around it, which may come in either order.
+ */
+static void place_mark(qv_console *c)
+{
+    size_t at, third = c->rows / 3;
+    if (!c->placing)
+        return;
+    if (c->has_mark && position_of(c, c->mark, &at))
+        c->top = min_size(at > third ? at - third : 0, max_top(c));
+    if (!c->pending_before && !c->pending_after)
+        c->placing = 0;
+}
+
 void qv_console_goto(qv_console *c, qv_line *lines, uint32_t n, uint64_t mark, int history, qv_reqs *out)
 {
     size_t   at, third;
@@ -724,6 +742,7 @@ void qv_console_goto(qv_console *c, qv_line *lines, uint32_t n, uint64_t mark, i
     if (following(c))
         req(out, QUEVU_OP_PAUSE, 0, 0);
     c->status = QV_PAUSED;
+    c->placing = 0;
     c->has_mark = 1;
     c->mark = mark;
     if (history) {
@@ -761,6 +780,7 @@ void qv_console_goto(qv_console *c, qv_line *lines, uint32_t n, uint64_t mark, i
     if (first_seq(c, &first) && last_seq(c, &last)) {
         req(out, before, first, c->page);
         req(out, after, last, c->page);
+        c->placing = 1;
     }
 }
 
@@ -817,6 +837,7 @@ void qv_console_deliver(qv_console *c, uint32_t op, int full, qv_line *lines, ui
         c->top_exhausted = 0;
         c->pending_before = 0;
         c->pending_after = 0;
+        c->placing = 0;
         c->top = max_top(c);
         return;
     case QUEVU_OP_LIVE:
@@ -859,6 +880,7 @@ void qv_console_deliver(qv_console *c, uint32_t op, int full, qv_line *lines, ui
         if (kept == 0) {
             /* The source has nothing further back. */
             c->top_exhausted = 1;
+            place_mark(c);
             return;
         }
         if (has_first && lines[kept - 1].seq + 1 < first) {
@@ -879,6 +901,7 @@ void qv_console_deliver(qv_console *c, uint32_t op, int full, qv_line *lines, ui
         while (c->len > c->max_lines)
             qv_line_free(&c->lines[--c->len]);
         c->top = min_size(c->top, max_top(c));
+        place_mark(c);
         return;
     }
     case QUEVU_OP_AFTER:
@@ -889,6 +912,7 @@ void qv_console_deliver(qv_console *c, uint32_t op, int full, qv_line *lines, ui
         take_all(c, lines, n);
         trim_front(c);
         c->top = min_size(c->top, max_top(c));
+        place_mark(c);
         return;
     default:
         break;

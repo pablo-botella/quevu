@@ -99,6 +99,7 @@ typedef struct qv_console {
     int      top_exhausted;
     int      pending_before;
     int      pending_after;
+    int      placing; /* the mark waits for its neighbours to go a third down */
 } qv_console;
 
 void     qv_console_init(qv_console *c, size_t max_lines, uint32_t page);

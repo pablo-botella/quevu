@@ -517,6 +517,43 @@ static void test_searching(void)
     CHECK(rs.n == 1 && is_req(&rs, 0, QUEVU_OP_PAUSE, 0, 0) && c.status == QV_PAUSED && visible(&c, 91, 100));
     qv_console_free(&c);
 
+    /*
+     * A line that was not held comes alone. It goes a third down the view
+     * once the lines around it are there, whichever come first; unless the
+     * user has moved the view meanwhile.
+     */
+    {
+        int order;
+        for (order = 0; order < 2; order++) {
+            started(&c, 1000);
+            go(&c, 500, 500, 500, 0, &rs);
+            CHECK(rs.n == 3 && is_req(&rs, 1, QUEVU_OP_BEFORE, 500, 20) && is_req(&rs, 2, QUEVU_OP_AFTER, 500, 20));
+            if (order == 0) {
+                deliver(&c, QUEVU_OP_BEFORE, 0, 480, 499);
+                deliver(&c, QUEVU_OP_AFTER, 0, 501, 520);
+            } else {
+                deliver(&c, QUEVU_OP_AFTER, 0, 501, 520);
+                deliver(&c, QUEVU_OP_BEFORE, 0, 480, 499);
+            }
+            CHECK(holds(&c, 480, 520) && visible(&c, 497, 506) && !c.placing);
+            qv_console_free(&c);
+        }
+        started(&c, 1000);
+        go(&c, 500, 500, 500, 0, &rs);
+        deliver(&c, QUEVU_OP_AFTER, 0, 501, 520);
+        qv_console_scroll_by(&c, 5, &rs);
+        deliver(&c, QUEVU_OP_BEFORE, 0, 480, 499);
+        CHECK(visible(&c, 505, 514) && !c.placing);
+        qv_console_free(&c);
+        /* At the very start of the log there is nothing to put above it. */
+        started(&c, 1000);
+        go(&c, 1, 1, 1, 0, &rs);
+        deliver_none(&c, QUEVU_OP_BEFORE, 0);
+        deliver(&c, QUEVU_OP_AFTER, 0, 2, 21);
+        CHECK(visible(&c, 1, 10) && !c.placing);
+        qv_console_free(&c);
+    }
+
     /* A match found in the history puts the console in it. */
     started(&c, 1000);
     go(&c, 300, 300, 300, 1, &rs);
