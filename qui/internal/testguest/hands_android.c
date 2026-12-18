@@ -438,6 +438,26 @@ static void clip(void *ctx, void *window)
     (*e)->ReleaseStringUTFChars(e, s, p);
 }
 
+/* A word of the system, in the language of the device: "ok", "cancel"... */
+static void word(void *ctx, void *window)
+{
+    tg_hand    *h = ctx;
+    JNIEnv     *e = ((quevu_android *)window)->env;
+    jobject     r = obj(e, ((quevu_android *)window)->activity, "getResources", "()Landroid/content/res/Resources;");
+    jint        id = num(e, r, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+                         (*e)->NewStringUTF(e, h->text), (*e)->NewStringUTF(e, "string"),
+                         (*e)->NewStringUTF(e, "android"));
+    jobject     s;
+    const char *p;
+    if (!id)
+        return;
+    s = obj(e, r, "getString", "(I)Ljava/lang/String;", id);
+    p = (*e)->GetStringUTFChars(e, s, NULL);
+    h->seen = strdup(p);
+    h->done = 1;
+    (*e)->ReleaseStringUTFChars(e, s, p);
+}
+
 static void day(void *ctx, void *window)
 {
     tg_hand *h = ctx;
@@ -464,6 +484,7 @@ static void hour(void *ctx, void *window)
 
 void *tg_screen_fn(void) { return (void *)screen; }
 void *tg_press_fn(void) { return (void *)press; }
+void *tg_word_fn(void) { return (void *)word; }
 void *tg_write_fn(void) { return (void *)write_box; }
 void *tg_pick_fn(void) { return (void *)pick; }
 void *tg_tap_fn(void) { return (void *)tap; }

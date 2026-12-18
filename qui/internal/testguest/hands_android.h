@@ -22,6 +22,7 @@ void *tg_pick_fn(void);   /* keeps the finger on a line of those in sight       
 void *tg_tap_fn(void);    /* taps on one                                         */
 void *tg_drag_fn(void);   /* moves the lines: so many pixels down                */
 void *tg_clip_fn(void);   /* reads what was copied                               */
+void *tg_word_fn(void);   /* a word of the system, as the device says it         */
 void *tg_enter_fn(void);  /* the key of the keyboard on the screen that searches */
 void *tg_day_fn(void);    /* chooses a day: 20010203                             */
 void *tg_hour_fn(void);   /* chooses an hour: 405 is five past four              */
