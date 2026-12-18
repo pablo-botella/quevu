@@ -200,6 +200,18 @@ typedef struct quevu_guest {
  */
 typedef void (*quevu_call)(void *ctx, void *window);
 
+#ifdef __ANDROID__
+/*
+ * Java with no window, for what cannot wait for one: a file to open when
+ * the program starts, say. Returns the JavaVM, and leaves in app the
+ * Application: a global reference that is always good. For any thread,
+ * which attaches itself to the JavaVM and detaches before it ends, and
+ * from the moment the program runs. From such a thread FindClass finds
+ * the classes of the system and no other.
+ */
+void *quevu_android_java(void **app);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
