@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mkskill>
   <version-spec params="major:byte,minor:[0-99],build:word">
-    <version major="0" minor="0" build="4" lock="major">
-      <ts>2026-12-17T10:44:24Z</ts>
+    <version major="0" minor="0" build="5" lock="major">
+      <ts>2026-12-18T08:36:03Z</ts>
     </version>
-    <label key="title" volatile="true" default-to-ts="true">2026-12-17T10:44:24Z</label>
+    <label key="title" volatile="true" default-to-ts="true">2026-12-18T08:36:03Z</label>
     <create file="__publish.bat" git-ignore="true" eol="crlf">
 @echo off
 set TAG={$$$ version $$$}
@@ -26,6 +26,7 @@ exit /b 1
     </meta>
   </project>
   <version-history max="10">
+    <release version="v0.0.5" ts="2026-12-18T08:36:03Z" title="2026-12-18T08:36:03Z" method="vinc-build"></release>
     <release version="v0.0.4" ts="2026-12-17T10:44:24Z" title="2026-12-17T10:44:24Z" method="vset"></release>
     <release version="v0.0.3" ts="2026-12-17T09:59:52Z" title="2026-12-17T09:59:52Z" method="vinc-build"></release>
     <release version="v0.0.2" ts="2026-11-26T12:01:25Z" title="2026-11-26T12:01:25Z" method="vinc-build"></release></version-history>
