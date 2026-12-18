@@ -11,6 +11,10 @@
 // A Go package of the program that brings classes of its own keeps them,
 // compiled, in a file called quevu_android.dex: they go in too.
 //
+// Android does not let the pages of a web tab be of http, only of https,
+// unless the package says so: -http says it, for a program that opens the
+// page of a machine of its network, for instance.
+//
 // With -test it packages the tests of a Go package instead of a program.
 // They run when the application is opened, and what they say is in the log
 // of the system, under the name quevu:
@@ -52,7 +56,7 @@ type options struct {
 	sdk, key   string
 	background string
 	args       string
-	test       bool
+	test, http bool
 	pkg        string
 }
 
@@ -67,6 +71,7 @@ func main() {
 	flag.StringVar(&o.background, "background", "", "lets the program run without a screen, if the user agrees (package qandroid); says what for")
 	flag.StringVar(&o.key, "key", "", "keystore to sign with; its password is read from QUEVU_APK_PASS")
 	flag.StringVar(&o.args, "args", "", "arguments the program gets, separated by spaces")
+	flag.BoolVar(&o.http, "http", false, "lets the pages of a web tab be of http, and not only of https")
 	flag.BoolVar(&o.test, "test", false, "package the tests of a Go package, not a program")
 	flag.Parse()
 	if flag.NArg() != 1 || o.sdk == "" {
@@ -207,13 +212,13 @@ func classesOf(o options, env []string) (dex []string, program string, err error
 	return dex, program, nil
 }
 
-// manifestOf writes the manifest. What runs without a screen is in it only
-// when asked for: a package that does not need it does not say it may.
-// Tests may load pages of http, as those of the servers they start:
-// Android lets nothing else do it unless it says so.
+// manifestOf writes the manifest. What runs without a screen, or what goes
+// over http, is in it only when asked for: a package that does not need it
+// does not say it may. Tests always may go over http, for the servers they
+// start.
 func manifestOf(o options, program string) string {
 	permissions, service, cleartext := "", "", ""
-	if o.test {
+	if o.test || o.http {
 		cleartext = `
       android:usesCleartextTraffic="true"`
 	}
