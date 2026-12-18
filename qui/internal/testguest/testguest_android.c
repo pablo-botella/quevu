@@ -10,6 +10,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include "hands_android.h"
 #include "testguest_android.h"
 
 /* Everything must come on the thread that created the guest. */
@@ -153,20 +154,43 @@ static void destroy(void *ctx)
 
 static void over(tg_guest *g)
 {
-    uint32_t n = g->held;
-    if (g->window->hold()) /* this is no call */
+    quevu_android *w = g->window;
+    uint32_t       n = g->held;
+    if (w->hold()) /* this is no call */
         g->seen.strays++;
     g->held = 0;
     g->seen.waiting = 0;
-    g->window->release(n);
-    g->window->release(n); /* once is enough; twice does no harm */
+    /* The first one may end the window, and then the test frees the guest. */
+    w->release(n);
+    w->release(n); /* once is enough; twice does no harm */
 }
 
+/* What the user or the system does while the call waits. Says how many things. */
+static uint64_t meanwhile(tg_guest *g)
+{
+    uint64_t n = 0;
+    if (g->press) {
+        tg_hand h = {g->press, 0, 0, NULL};
+        ((quevu_call)tg_press_fn())(&h, g->window);
+        g->seen.pressed += h.done;
+        free(g->press);
+        g->press = NULL;
+        n++;
+    }
+    if (g->remake) {
+        g->remake = 0;
+        run(g->window->env, g->window->activity, "recreate", "()V");
+        n++;
+    }
+    return n;
+}
+
+/* Each thing asked for was one more in fd: what is left over ends the call. */
 static int on_release(int fd, int events, void *data)
 {
     uint64_t n;
     (void)events;
-    if (read(fd, &n, sizeof n) == sizeof n)
+    if (read(fd, &n, sizeof n) == sizeof n && n > meanwhile(data))
         over(data);
     return 1;
 }
@@ -305,6 +329,18 @@ void tg_release(tg_guest *g)
     static const uint64_t one = 1;
     if (write(g->fd, &one, sizeof one) < 0)
         g->seen.strays++;
+}
+
+void tg_press_now(tg_guest *g, const char *text)
+{
+    g->press = strdup(text);
+    tg_release(g);
+}
+
+void tg_remake_now(tg_guest *g)
+{
+    g->remake = 1;
+    tg_release(g);
 }
 
 void tg_take_keys(tg_guest *g, int32_t on)

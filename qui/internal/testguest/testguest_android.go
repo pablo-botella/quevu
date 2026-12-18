@@ -9,6 +9,7 @@ package testguest
 /*
 #cgo CFLAGS: -Wall
 #cgo LDFLAGS: -landroid
+#include <stdlib.h>
 #include "testguest_android.h"
 */
 import "C"
@@ -61,6 +62,19 @@ const (
 // Release ends the call that waits.
 func (g *Guest) Release() { C.tg_release(g.c) }
 
+// PressNow and RemakeNow are for a guest whose call waits. No other call
+// runs then, a Hand neither, so the thread of the window does them from its
+// loop, as it does Release: the user presses what says a text, as a tab in
+// the row, or the system makes the screen again. Seen tells how many things
+// were pressed.
+func (g *Guest) PressNow(text string) {
+	s := C.CString(text)
+	defer C.free(unsafe.Pointer(s))
+	C.tg_press_now(g.c, s)
+}
+
+func (g *Guest) RemakeNow() { C.tg_remake_now(g.c) }
+
 // TakeKeys makes the guest use the keys it is offered, or let them pass.
 func (g *Guest) TakeKeys(on bool) {
 	v := C.int32_t(0)
@@ -80,6 +94,7 @@ type Seen struct {
 	Answers, Result                                 int
 	Chosen                                          bool // the answer names a file
 	Opened, Typed, InPlace, Focused, OneThread      bool
+	Pressed                                         int // by PressNow
 }
 
 // Seen reads the record.
@@ -92,7 +107,7 @@ func (g *Guest) Seen() Seen {
 		LastFocus: int(s.last_focus), LastKey: int(s.last_key),
 		Calls: int(s.calls), Waiting: s.waiting != 0, Answers: int(s.answers), Result: int(s.result), Chosen: s.chosen != 0,
 		Opened: s.opened != 0, Typed: s.typed != 0, InPlace: s.in_place != 0, Focused: s.focused != 0,
-		OneThread: s.strays == 0,
+		OneThread: s.strays == 0, Pressed: int(s.pressed),
 	}
 }
 

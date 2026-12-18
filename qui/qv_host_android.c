@@ -46,12 +46,13 @@ typedef struct asked {
     void         *ctx;
 } asked;
 
-static jmethodID j_host_add, j_later, j_leave, j_open_other, j_close_other;
+static jmethodID j_host_add, j_later, j_leave, j_open_other, j_close_other, j_tab_select;
 
 static quevu_android android; /* what a guest gets as the window */
 
 static host    *hosts;
-static uint32_t front; /* the tab in front */
+static uint32_t front;      /* the tab in front                           */
+static uint32_t front_wait; /* asked to the front before its guest was in */
 
 static job     *jobs, *running;
 static int      inside;     /* the function of the one running has not returned */
@@ -198,6 +199,13 @@ static void give_keyboard(void)
     qv_java_check("quevu: a guest, in focus");
 }
 
+/* Brings a tab to the front, as when it is chosen. */
+static void to_front(uint32_t id)
+{
+    (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_select, (jint)id);
+    qv_java_check("quevu: a tab to the front");
+}
+
 /* The last thing a guest hears. Its views are still there. */
 static void end_guest(host *g)
 {
@@ -288,8 +296,14 @@ static void run_job(void)
     held = 0;
     g = find(running->tab);
     if (!running->fn) {
-        if (g)
+        if (g) {
+            if (front_wait == g->id) {
+                /* Asked to the front while it waited: its turn has come. */
+                front_wait = 0;
+                to_front(g->id);
+            }
             create_guest(g);
+        }
     } else if (!running->tab || (g && g->alive)) {
         ran = inside = 1;
         running->fn(running->ctx, &android);
@@ -325,6 +339,25 @@ void qv_host_call(const qv_cmd *c)
     add_job(c->id, c->tab, c->fn, c->ctx);
 }
 
+/*
+ * A tab is asked to the front. One whose guest still waits for its turn to
+ * be created, maybe behind a call that holds, would show an empty page: it
+ * does not come now but when that turn does, unless another tab is asked
+ * for, or chosen, in the meantime.
+ */
+void qv_host_select(uint32_t id)
+{
+    const host *g = find(id);
+    if (g && !g->alive && !g->failed) {
+        front_wait = id;
+        return;
+    }
+    to_front(id);
+    /* If there is such a tab it is in front now: no other is waited for. */
+    if (front == id)
+        front_wait = 0;
+}
+
 int qv_host_leaves(uint32_t id)
 {
     host *g = find(id);
@@ -350,6 +383,8 @@ static void drop(host **at)
 void qv_host_left(uint32_t id)
 {
     host **at;
+    if (front_wait == id)
+        front_wait = 0;
     for (at = &hosts; *at; at = &(*at)->next) {
         if ((*at)->id == id) {
             drop(at);
@@ -397,6 +432,7 @@ void qv_host_over(void)
         jobs = next;
     }
     front = 0;
+    front_wait = 0;
     closing = 0;
     tab_closes = 0;
 }
@@ -412,6 +448,9 @@ static void n_jobs(JNIEnv *e, jclass cls)
 static void n_front(JNIEnv *e, jclass cls, jint tab, jboolean chosen)
 {
     (void)e, (void)cls;
+    /* Another tab was chosen: one that waited for its guest does not come. */
+    if (chosen && (uint32_t)tab != front)
+        front_wait = 0;
     front = (uint32_t)tab;
     tell_front();
     if (chosen)
@@ -509,6 +548,7 @@ void qv_host_start(jobject app)
     j_leave = qv_java_method("leave", "(I)V");
     j_open_other = qv_java_method("openOther", "(Landroid/content/Intent;I)Z");
     j_close_other = qv_java_method("closeOther", "(I)V");
+    j_tab_select = qv_java_method("tabSelect", "(I)V");
     android.size = sizeof android;
     android.env = qv_env;
     android.app = (*qv_env)->NewGlobalRef(qv_env, app);

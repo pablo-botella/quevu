@@ -37,6 +37,8 @@ int  qv_host_load(JNIEnv *env, jclass core);
 void qv_host_start(jobject app);
 void qv_host_add(const qv_cmd *c);
 void qv_host_call(const qv_cmd *c);
+/* A tab is asked to the front: it comes, or it waits for its guest to be in. */
+void qv_host_select(uint32_t id);
 /* A tab is about to go. Returns 0 if it has to stay for now. */
 int  qv_host_leaves(uint32_t id);
 /* It went. */

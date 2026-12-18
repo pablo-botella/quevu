@@ -269,6 +269,160 @@ func TestACallThatWaits(t *testing.T) {
 	other.Free()
 }
 
+// A tab asked to the front while its guest waits behind a call does not
+// show an empty page: it comes when the guest is in, unless another tab is
+// asked for, or chosen, in the meantime.
+func TestATabComesToTheFrontWithItsGuest(t *testing.T) {
+	w := NewWindow("qui front test")
+	g := testguest.New(0)
+	w.OpenHost("Guest", g.Table(), Weight(10))
+	table := w.OpenControls("Table")
+	end := start(t, w)
+	until(t, "the guest", func() bool { s := g.Seen(); return s.Visible && s.Focuses == 1 })
+
+	// holds starts a call that waits, and goesOn ends it. What is opened
+	// between them waits for its guest: the call has to end first.
+	ran := make(chan error, 1)
+	holds := func() {
+		t.Helper()
+		go func() { ran <- w.Call(g.Do(testguest.Wait)) }()
+		until(t, "the call that waits", func() bool { return g.Seen().Waiting })
+	}
+	goesOn := func() {
+		t.Helper()
+		g.Release()
+		if err := <-ran; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// applied waits for the window to have done all it was told so far. No
+	// call would say so now, but the end of a tab does: one closed before
+	// its turn ends without its guest having been created.
+	applied := func() {
+		t.Helper()
+		m := testguest.New(0)
+		mark := w.OpenHost("Mark", m.Table())
+		mark.Close()
+		waitDone(t, "a tab closed before its turn", mark.Done())
+		if s := m.Seen(); s.Creates != 0 {
+			t.Fatalf("a guest closed before its turn was told %+v", s)
+		}
+		m.Free()
+	}
+	// opened opens a tab under the call and asks for it to come to the front.
+	opened := func(name string) (*HostTab, *testguest.Guest) {
+		t.Helper()
+		guest := testguest.New(0)
+		tab := w.OpenHost(name, guest.Table())
+		tab.Select()
+		return tab, guest
+	}
+	behind := func(what string, guest *testguest.Guest) {
+		t.Helper()
+		until(t, what, func() bool { s := guest.Seen(); return s.Creates == 1 && s.Width > 0 })
+		if s := guest.Seen(); s.Visible || s.Focuses != 0 {
+			t.Fatalf("%s: %+v", what, s)
+		}
+	}
+	inFront := func(what string, guest *testguest.Guest) {
+		t.Helper()
+		until(t, what, func() bool { s := guest.Seen(); return s.Creates == 1 && s.Visible && s.Focuses == 1 })
+		if s := do(t, w, guest, testguest.Look); !s.InPlace || !s.Focused {
+			t.Fatalf("%s: %+v", what, s)
+		}
+	}
+
+	// Under the call the tab is in the row, but what was in front stays.
+	holds()
+	_, late := opened("Late")
+	applied()
+	if s := g.Seen(); !s.Visible || late.Seen().Creates != 0 {
+		t.Fatalf("under the call the guest in front was told %+v, and the one that waits %+v", s, late.Seen())
+	}
+	goesOn()
+	inFront("the tab that waited for its guest", late)
+	inOrder(t, w, "Guest", "Table", "Late [sel]")
+	if g.Seen().Visible {
+		t.Fatal("the guest that was in front is still seen")
+	}
+
+	// If another tab is asked for in the meantime, that one stays.
+	holds()
+	_, later := opened("Later")
+	table.Select()
+	until(t, "the table in front", func() bool { return !late.Seen().Visible })
+	goesOn()
+	behind("a guest behind the tab that was asked for", later)
+	inOrder(t, w, "Guest", "Table [sel]", "Late", "Later")
+
+	// Even if that one was in front already.
+	holds()
+	_, same := opened("Same")
+	table.Select()
+	applied()
+	goesOn()
+	behind("a guest behind the tab that was asked for again", same)
+	inOrder(t, w, "Table [sel]", "Late", "Later", "Same")
+
+	// The user chooses a tab under the call: that one stays too.
+	holds()
+	_, third := opened("Third")
+	applied()
+	g.PressNow("Guest")
+	until(t, "the tab the user chose", func() bool { s := g.Seen(); return s.Pressed == 1 && s.Visible })
+	goesOn()
+	behind("a guest behind the tab the user chose", third)
+	inOrder(t, w, "Guest [sel]", "Table", "Late", "Later", "Same", "Third")
+
+	// A screen made again is no choice of anybody: the tab still comes.
+	holds()
+	_, fourth := opened("Fourth")
+	applied()
+	focuses := g.Seen().Focuses
+	g.RemakeNow()
+	until(t, "a screen made again under the call", func() bool { return g.Seen().Focuses == focuses+1 })
+	goesOn()
+	inFront("the tab that waited under another screen", fourth)
+	inOrder(t, w, "Guest", "Table", "Late", "Later", "Same", "Third", "Fourth [sel]")
+
+	// Closed before its turn, it never comes.
+	holds()
+	tab, fifth := opened("Fifth")
+	tab.Close()
+	waitDone(t, "the tab that waited", tab.Done())
+	goesOn()
+	sees(t, w, "Fourth [sel]", "!Fifth")
+	if s := fifth.Seen(); s.Creates != 0 || !fourth.Seen().Visible {
+		t.Fatalf("a guest closed before its turn was told %+v", s)
+	}
+
+	// One that cannot be created comes and goes: its neighbour is in front.
+	holds()
+	bad := testguest.New(-7)
+	failed := w.OpenHost("Bad", bad.Table())
+	failed.Select()
+	goesOn()
+	waitDone(t, "the tab that failed", failed.Done())
+	var ge *GuestError
+	if !errors.As(failed.Err(), &ge) || ge.Code != -7 {
+		t.Fatalf("the tab failed with %v", failed.Err())
+	}
+	sees(t, w, "Fourth [sel]", "!Bad")
+	if s := bad.Seen(); s.Creates != 1 || s.Shows != 0 || !fourth.Seen().Visible {
+		t.Fatalf("a guest that failed was told %+v, and its neighbour %+v", s, fourth.Seen())
+	}
+	bad.Free()
+
+	w.Quit()
+	end()
+	for _, guest := range []*testguest.Guest{g, late, later, same, third, fourth, fifth} {
+		if s := guest.Seen(); !s.OneThread {
+			t.Fatalf("a guest heard from another thread: %+v", s)
+		}
+		guest.Free()
+	}
+}
+
 // What was left to do when a window ended is not done to the next one.
 func TestTheNextWindowStartsAnew(t *testing.T) {
 	w := NewWindow("qui first window")

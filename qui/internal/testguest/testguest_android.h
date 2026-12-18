@@ -36,7 +36,7 @@ typedef struct tg_seen {
     int32_t visible, w, h, last_focus, last_key;
     int32_t calls, waiting, answers, result, chosen, opened;
     int32_t typed, in_place, focused;
-    int32_t strays;
+    int32_t strays, pressed;
 } tg_seen;
 
 typedef struct tg_guest {
@@ -50,7 +50,9 @@ typedef struct tg_guest {
     ALooper         *looper;
     uint32_t         held;
     volatile int32_t take_keys;
-    int32_t          what; /* the next call */
+    int32_t          what;   /* the next call                              */
+    char            *press;  /* what the user presses while its call waits */
+    int32_t          remake; /* the screen is made again while it waits    */
     tg_seen          seen;
 } tg_guest;
 
@@ -58,6 +60,13 @@ tg_guest    *tg_new(int32_t code);
 quevu_guest *tg_table(tg_guest *g);
 void        *tg_do_fn(void);
 void         tg_release(tg_guest *g);
+/*
+ * While the call of the guest waits no other runs, a hand neither. So the
+ * thread of the window does these from its loop, as it does tg_release:
+ * the user presses what says a text, or the system makes the screen again.
+ */
+void         tg_press_now(tg_guest *g, const char *text);
+void         tg_remake_now(tg_guest *g);
 void         tg_take_keys(tg_guest *g, int32_t on);
 tg_seen      tg_read(tg_guest *g);
 void         tg_free(tg_guest *g);
