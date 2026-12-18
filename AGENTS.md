@@ -927,8 +927,11 @@ of the desktop it is on. What it does is the same, but for this:
   box, a selection, or what a lent tab does with it, as a page that goes
   back. Then, on any tab but the first, it goes to the first. On the
   first it is the request to close: `OnClose`, or the end of the program
-  if there is none. Only a program with no window goes to the background
-  with it.
+  if there is none. While the program has no window, before it calls
+  `Run` or after `Quit` with `main` still going, the screen is empty (after
+  `Quit` only the title is left) and Back sends it to the background. The
+  program goes on: a window it opens then is there when the user comes
+  back to it, and the application ends when `main` returns.
 - **`Show(false)` on Android sends the screen to the background**, and
   `Show(true)` does nothing: Android lets no program bring itself to the
   front.
