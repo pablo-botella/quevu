@@ -1,4 +1,4 @@
-//go:build cgo && !quevu_nogui
+//go:build cgo && !quevu_nogui && !android
 
 /*
  * qv_port for Linux: POSIX mutexes, a condition variable on the clock

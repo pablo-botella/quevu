@@ -162,6 +162,7 @@ typedef struct app {
     tab      *tabs; /* in the order they are shown */
     size_t    ntabs, tabs_cap;
     uint32_t  front; /* the tab in front, by its identifier; 0: none */
+    uint32_t  front_wait; /* asked to the front before its guest was in */
     WCHAR    *texts[QV_TEXT_COUNT];
     HMENU     bar, tray_menu;
     menu_item *items;
@@ -335,6 +336,16 @@ static int tab_index(const app *a, uint32_t id)
 static int current(const app *a)
 {
     return a->front ? tab_index(a, a->front) : -1;
+}
+
+/*
+ * Whether the tab at a position is a host whose guest waits for its turn
+ * to be created, maybe behind a dialog. Until then the page is empty.
+ */
+static int guest_waits(const app *a, int i)
+{
+    const host *g = i >= 0 && (size_t)i < a->ntabs ? a->tabs[i].guest : NULL;
+    return g && !g->alive && !g->failed && !(a->busy && a->busy_tab == g->id);
 }
 
 /* The source tab at a position, if that is what is there. */
@@ -856,6 +867,13 @@ static void run_job(app *a)
     if (!j->fn) {
         host *g = i >= 0 ? a->tabs[i].guest : NULL;
         if (g) {
+            if (a->front_wait == tab_id) {
+                /* Asked to the front while it waited: its turn has come. */
+                a->front_wait = 0;
+                a->front = tab_id;
+                sync_front(a);
+                show_current(a);
+            }
             site_of(a, g, a->tabs[i].page);
             g->code = g->g.create ? g->g.create(g->g.ctx, &g->site) : 0;
             g->failed = g->code != 0;
@@ -1519,6 +1537,8 @@ static void tab_remove(app *a, uint32_t id)
     emit_end(&gone);
     free_tab(&gone);
     SendMessageW(a->tabs_ctl, TCM_DELETEITEM, (WPARAM)i, 0);
+    if (a->front_wait == id)
+        a->front_wait = 0;
     if (a->front == id) {
         /* The neighbour comes to the front, if there is one. */
         int next = qv_tab_front_after_remove((size_t)i, a->ntabs);
@@ -1562,7 +1582,11 @@ static int apply(app *a, qv_cmd *c)
         }
         break;
     case QV_TAB_SELECT:
-        if (tab_index(a, c->id) >= 0) {
+        if ((i = tab_index(a, c->id)) >= 0) {
+            /* An empty page does not come to the front: it waits for its guest. */
+            a->front_wait = guest_waits(a, i) ? c->id : 0;
+            if (a->front_wait)
+                break;
             a->front = c->id;
             sync_front(a);
             show_current(a);
@@ -1914,6 +1938,8 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             LRESULT sel = SendMessageW(a->tabs_ctl, TCM_GETCURSEL, 0, 0);
             if (sel >= 0 && (size_t)sel < a->ntabs) {
                 source *s;
+                /* The user chose: a tab that waited for its guest does not come. */
+                a->front_wait = 0;
                 a->front = a->tabs[sel].id;
                 show_current(a);
                 if ((s = source_at(a, (int)sel)) != NULL)

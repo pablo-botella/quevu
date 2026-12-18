@@ -1193,6 +1193,7 @@ typedef struct menu_item {
     tab       *tabs; /* in the order they are shown */
     size_t     ntabs, tabs_cap;
     uint32_t   front; /* the tab in front, by its identifier; 0: none */
+    uint32_t   front_wait; /* asked to the front before its guest was in */
     NSString  *texts[QV_TEXT_COUNT];
     menu_item *items;
     size_t     nitems, items_cap;
@@ -1289,6 +1290,16 @@ static NSTextField *edit_box(NSString *cue)
 - (int)current
 {
     return front ? [self tabIndex:front] : -1;
+}
+
+/*
+ * Whether the tab at a position is a host whose guest waits for its turn
+ * to be created, maybe behind a dialog. Until then the page is empty.
+ */
+- (BOOL)guestWaits:(int)i
+{
+    host *g = i >= 0 && (size_t)i < ntabs ? tabs[i].guest : NULL;
+    return g && !g->alive && !g->failed && !(busy && busy_tab == g->id);
 }
 
 /* The source tab at a position, if that is what is there. */
@@ -1443,6 +1454,13 @@ static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
     if (!j->fn) {
         host *g = i >= 0 ? tabs[i].guest : NULL;
         if (g) {
+            if (front_wait == tab_id) {
+                /* Asked to the front while it waited: its turn has come. */
+                front_wait = 0;
+                front = tab_id;
+                [self syncFront];
+                [self showCurrent];
+            }
             /* The toolkit does the fonts and the scale by itself. */
             g->site.size = sizeof g->site;
             g->site.parent = tabs[i].page;
@@ -2246,6 +2264,8 @@ static int64_t picked(NSTextField *box)
     gone_tab = tabs[i];
     memmove(&tabs[i], &tabs[i + 1], (ntabs - (size_t)i - 1) * sizeof *tabs);
     ntabs--;
+    if (front_wait == id)
+        front_wait = 0;
     if (front == id) {
         /* The neighbour comes to the front, if there is one. */
         int next = qv_tab_front_after_remove((size_t)i, ntabs);
@@ -2277,6 +2297,8 @@ static int64_t picked(NSTextField *box)
         return;
     for (i = 0; i < ntabs; i++)
         if (tabs[i].item == item) {
+            /* The user chose: a tab that waited for its guest does not come. */
+            front_wait = 0;
             front = tabs[i].id;
             [self showCurrent];
             if (tabs[i].is_source)
@@ -2469,7 +2491,11 @@ static int64_t picked(NSTextField *box)
         }
         break;
     case QV_TAB_SELECT:
-        if ([self tabIndex:c->id] >= 0) {
+        if ((i = [self tabIndex:c->id]) >= 0) {
+            /* An empty page does not come to the front: it waits for its guest. */
+            front_wait = [self guestWaits:i] ? c->id : 0;
+            if (front_wait)
+                break;
             front = c->id;
             [self syncFront];
             [self showCurrent];
@@ -2664,6 +2690,52 @@ static int64_t picked(NSTextField *box)
 }
 
 /*
+ * The keys every program of macOS has. There they come from the entries
+ * of two menus, Edit and the one of the program, which this window does
+ * not have: every word on it is the host's. Returns whether the key was
+ * one of them.
+ */
+- (BOOL)systemKey:(NSEvent *)ev
+{
+    NSString   *chars = [[ev charactersIgnoringModifiers] lowercaseString];
+    unichar     c = [chars length] > 0 ? [chars characterAtIndex:0] : 0;
+    NSUInteger  flags = [ev modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                             NSEventModifierFlagOption | NSEventModifierFlagShift);
+    SEL         does = NULL;
+
+    if (flags == NSEventModifierFlagCommand) {
+        switch (c) {
+        case 'q':
+        case 'w':
+            /* The same as the red button: the host decides. */
+            qv_emit(QUEVU_EV_CLOSE, 0, 0, 0, 0);
+            return YES;
+        case 'm':
+            [window miniaturize:nil];
+            return YES;
+        case 'h':
+            [NSApp hide:nil];
+            return YES;
+        default:
+            break;
+        }
+    }
+    /* The rest is for a box of text. */
+    if (![[window firstResponder] isKindOfClass:[NSText class]])
+        return NO;
+    if (flags == NSEventModifierFlagCommand)
+        does = c == 'x'   ? @selector(cut:)
+               : c == 'c' ? @selector(copy:)
+               : c == 'v' ? @selector(paste:)
+               : c == 'a' ? @selector(selectAll:)
+               : c == 'z' ? @selector(undo:)
+                          : NULL;
+    else if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && c == 'z')
+        does = @selector(redo:);
+    return does && [NSApp sendAction:does to:nil from:self];
+}
+
+/*
  * The keys of the search work wherever the keyboard is: in the console,
  * in the search box, on a tab. They are taken on the way in, so no view
  * has to know about them. Returns whether the key was one of them.
@@ -2678,7 +2750,7 @@ static int64_t picked(NSTextField *box)
 
     if (gone || [ev window] != window)
         return NO;
-    if ([self guestKey:ev])
+    if ([self guestKey:ev] || [self systemKey:ev])
         return YES;
     /* A guest that did not want it may still have a use for it inside. */
     if ([self current] >= 0 && tabs[[self current]].guest)

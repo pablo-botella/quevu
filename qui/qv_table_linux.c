@@ -1,4 +1,4 @@
-//go:build cgo && !quevu_nogui
+//go:build cgo && !quevu_nogui && !android
 
 /*
  * qv_table - the table of a control tab, with GTK widgets.
