@@ -25,7 +25,9 @@ type Hand struct {
 // box, and Enter is the key to search; Date(20010203) and Clock(405) choose
 // in the dialogs of the range; Pick keeps the finger on a line, Tap taps
 // on it, and Drag moves them, never by more than a screen. Clip reads what
-// was copied.
+// was copied, and Word a word of the system as the device says it, by its
+// name there ("ok", "cancel", "selectAll"): the dialogs of the system and
+// what the console takes from it are in the language of the device.
 func Screen() Hand           { return Hand{fn: C.tg_screen_fn()} }
 func Press(text string) Hand { return Hand{fn: C.tg_press_fn(), Text: text} }
 func Write(text string) Hand { return Hand{fn: C.tg_write_fn(), Text: text} }
@@ -34,6 +36,7 @@ func Pick(line int) Hand     { return Hand{fn: C.tg_pick_fn(), Number: line} }
 func Tap(line int) Hand      { return Hand{fn: C.tg_tap_fn(), Number: line} }
 func Drag(pixels int) Hand   { return Hand{fn: C.tg_drag_fn(), Number: pixels} }
 func Clip() Hand             { return Hand{fn: C.tg_clip_fn()} }
+func Word(name string) Hand  { return Hand{fn: C.tg_word_fn(), Text: name} }
 func Down(text string) Hand  { return Hand{fn: C.tg_down_fn(), Text: text} }
 func Up() Hand               { return Hand{fn: C.tg_up_fn()} }
 func Where(text string) Hand { return Hand{fn: C.tg_where_fn(), Text: text} }

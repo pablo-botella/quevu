@@ -204,10 +204,12 @@ func TestASearch(t *testing.T) {
 	hand(t, w, testguest.Press("From - To"))
 	sees(t, w, "From: —", "To: —")
 	hand(t, w, testguest.Press("From: —"))
+	// The dialogs are of the system, and speak the language of the device.
+	ok := hand(t, w, testguest.Word("ok"))
 	hand(t, w, testguest.Date(20990203))
-	hand(t, w, testguest.Press("OK"))
+	hand(t, w, testguest.Press(ok))
 	hand(t, w, testguest.Clock(405))
-	hand(t, w, testguest.Press("OK"))
+	hand(t, w, testguest.Press(ok))
 	sees(t, w, "From: 2099-02-03 04:05", "To: —")
 	hand(t, w, testguest.Write("line 0050"))
 	hand(t, w, testguest.Press("Find older"))
@@ -279,9 +281,11 @@ func TestCopyingLines(t *testing.T) {
 
 	// All of it, and nothing after all.
 	hand(t, w, testguest.Pick(0))
-	hand(t, w, testguest.Press("Select all"))
-	hand(t, w, testguest.Press("Cancel"))
-	sees(t, w, "!Select all", "Held. Play goes back to the live output")
+	// The console takes these two words from the system.
+	all := hand(t, w, testguest.Word("selectAll"))
+	hand(t, w, testguest.Press(all))
+	hand(t, w, testguest.Press(hand(t, w, testguest.Word("cancel"))))
+	sees(t, w, "!"+all, "Held. Play goes back to the live output")
 	tab.ShowTime(false)
 	until(t, "the lines alone", func() bool { return strings.HasPrefix(inSight(t, w)[5], "line ") })
 	w.Quit()

@@ -111,11 +111,12 @@ func TestAHostTabLendsItsPlace(t *testing.T) {
 	}
 
 	// Behind another tab it is told so and keeps its size, and Select
-	// brings the keyboard.
+	// brings the keyboard. Where the keyboard is on the screen it leaves
+	// with the guest, and the place grows by what it took.
 	size := g.Seen()
 	table.Select()
 	until(t, "hidden", func() bool { return !g.Seen().Visible })
-	if s := do(t, w, g, testguest.Look); s.Focused || s.Width != size.Width || s.Height != size.Height {
+	if s := do(t, w, g, testguest.Look); s.Focused || s.Width != size.Width || s.Height < size.Height {
 		t.Fatalf("behind another tab: %+v", s)
 	}
 	tab.Select()
