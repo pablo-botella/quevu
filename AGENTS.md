@@ -785,7 +785,8 @@ import "github.com/pablo-botella/quevu/qui"
 Package `qui` is the quevu window. It is compiled into the program that
 uses it: Go on top and C underneath, against the native toolkit, joined
 by cgo. An application ships as one executable, with no library next to
-it and none to load.
+it and none to load. On Android it ships as an application of Android,
+which `quevu-apk` makes from the same program (see Android, below).
 
 It is a package of its own, and not part of package `qkernel`, for two
 reasons: building it needs a C compiler, and importing it ties the main
@@ -838,6 +839,7 @@ func main() {
 | Windows | gcc from MinGW-w64, 64-bit (with MSYS2, the `ucrt64` or `mingw64` toolchain) | Nothing: the window uses what is part of Windows |
 | Linux | gcc, `pkg-config` and the headers of GTK 3 (`libgtk-3-dev` on Debian and Ubuntu, `gtk3-devel` on Fedora) | GTK 3, to show the window; without it the program still runs, with no window |
 | macOS | The command line tools of Xcode (`xcode-select --install`) | Nothing: the window uses Cocoa, which is part of macOS |
+| Android | The Android SDK with a platform, its build tools and its NDK, and a Java; `quevu-apk` makes the package. See Android, below | Android 8 (API 26) or later. Nothing else: the window uses the views of the system |
 
 On Linux GTK is not linked in: it is loaded when the window is asked
 for. The executable depends on the C library and nothing else, so the
@@ -859,7 +861,7 @@ talking and a table with two controls.
 
 ### A program with no window
 
-The window exists for Windows, for Linux and for macOS, and only in a
+The window exists for Windows, Linux, macOS and Android, and only in a
 build with cgo. A program has no window when it was built for another
 system, without cgo or with the `quevu_nogui` tag, and also when it runs
 where there is no desktop to open it on: on Linux, no GTK 3 or no
@@ -877,6 +879,7 @@ serves a desktop and a server with no display.
 | Windows | Tested: used every day, and driven by the tests of the package |
 | Linux | Tried by hand on one desktop (Xfce on X11). Not tried on Wayland |
 | macOS | **Pending to test on a Mac.** So far it has only been built and used by the automated runs of this repository, `quevu-webview` and `quevu-dlg`, on a machine with an Apple processor: nobody has sat in front of it |
+| Android | Tested in emulators of Android 8 and Android 16, on x86_64, where the tests of the package drive it. By hand on one phone with Android 16 (arm64): the demo, a panel of controls, and a program that went on for over an hour with its screen closed (`qandroid`) |
 
 ### What differs between systems
 
@@ -884,16 +887,18 @@ The window is the native one of each system, so it looks like the rest
 of the desktop it is on. What it does is the same, but for this:
 
 - **The icon in the notification area exists on Windows only.** The
-  desktops of Linux do not agree on one, and on macOS it is not written
-  yet. There `Tray` and the setting `TrayBehavior` do nothing, and
+  desktops of Linux do not agree on one, on macOS it is not written yet,
+  and Android has nothing of the kind. There `Tray` and the setting
+  `TrayBehavior` do nothing, and
   `WithTray` is left out: closing the window means exiting, since there
   would be nowhere to bring it back from.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
-  `2025-03-14 16:05:00` or the day alone.
+  `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
+  pickers of the system, the day first and then the hour.
 - **Tabs lent to a component**, `Call` and what a guest sends with `emit`
-  have been run on the three systems, on macOS only by the automated runs
-  of `quevu-webview` and `quevu-dlg`.
+  have been run on the four systems: on macOS only by the automated runs
+  of `quevu-webview` and `quevu-dlg`, on Android in its emulators.
 - **On macOS the menus are on the bar across the top of the screen**,
   after the menu the system names after the program. That bar holds only
   menus: an entry put straight on the bar opens a menu with that one
@@ -901,9 +906,204 @@ of the desktop it is on. What it does is the same, but for this:
   are left out.
 - **On macOS the keys of the console go with Command**, as everywhere
   there: Command+C copies, Command+A selects everything and Command+F
-  goes to the search box. F3 and Shift+F3 are the same on the three.
+  goes to the search box. F3 and Shift+F3 are the same on the three
+  desktops.
   Command+Q and Command+W are the red button: they ask `OnClose`, or exit.
   Command+M puts the window in the Dock and Command+H hides the program.
+- **On Android the window is the whole screen.** The title is at the top,
+  and under it the row of tabs, when there are two or more; it slides
+  sideways when they do not fit. The menus are behind the button of three
+  dots next to the title: first, with a log in front, what a right click
+  offers on the desktops (the entries the program gave words to), then
+  the menus of the program, one inside another. A bar with a single menu
+  in it shows the entries of that menu. Marks of keys (`&`) and the names
+  of keys after a tab are left out.
+- **On Android a log is used with the fingers.** A long press on a line
+  starts a selection, and a touch on another line takes it there; a bar
+  then offers to copy it or to select everything. The buttons at the foot
+  of a log open the search box and hold the output; the search box has
+  buttons for older and newer, and another for the range of time.
+- **Back, on Android,** first closes what is open in the tab: the search
+  box, a selection, or what a lent tab does with it, as a page that goes
+  back. Then, on any tab but the first, it goes to the first. On the
+  first it is the request to close: `OnClose`, or the end of the program
+  if there is none. Only a program with no window goes to the background
+  with it.
+- **`Show(false)` on Android sends the screen to the background**, and
+  `Show(true)` does nothing: Android lets no program bring itself to the
+  front.
+- **On Android light or dark, and the size of the letters, are those of
+  the phone.** Changing them, or turning the phone, keeps what was on the
+  screen and where the keyboard was.
+
+### Android
+
+On Android nobody runs a program: the system opens a screen of an
+application, and the program is a library that the screen loads.
+`quevu-apk`, a command of this module, makes that application, a
+package (`.apk`), from the program, with no Gradle and no Android
+Studio. The program is the same one: `main` opens its tabs and calls
+`Run`, as anywhere else.
+
+#### What to install
+
+What follows was done on Windows, in PowerShell. `quevu-apk` knows where
+the NDK keeps its compiler on Linux and macOS too, but it has not been
+run there.
+
+1. Go, as for any program. MinGW is not needed for Android: the C
+   compiler is the one of the NDK.
+2. A JDK 21 (the one tried is Temurin, from adoptium.net), unpacked in a
+   folder of its own.
+3. The command line tools of the Android SDK (developer.android.com/studio,
+   "Command line tools only"), unpacked so that `sdkmanager` ends up in
+   `cmdline-tools\latest\bin` inside the folder of the SDK.
+4. With them, the rest of the SDK:
+
+```
+$env:JAVA_HOME = "$HOME\android\jdk"
+$env:ANDROID_HOME = "$HOME\android\sdk"
+& "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" --sdk_root=$env:ANDROID_HOME platform-tools platforms/android-36 build-tools/36.1.0 ndk/30.0.16248370
+```
+
+It asks to accept the licenses: answer `y`. That version of `sdkmanager`
+writes the packages with `/`; older ones with `;`, as in
+`"platforms;android-36"`. Of each folder, `quevu-apk` takes the highest
+version there is.
+
+An emulator, to try without a phone (it runs x86_64, so the package is
+made with `-arch amd64`):
+
+```
+& "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" --sdk_root=$env:ANDROID_HOME emulator system-images/android-36/default/x86_64
+& "$env:ANDROID_HOME\cmdline-tools\latest\bin\avdmanager.bat" create avd -n android36 -k "system-images;android-36;default;x86_64"
+& "$env:ANDROID_HOME\emulator\emulator.exe" -avd android36
+```
+
+#### The package
+
+From the module of the program, so that `quevu-apk` is of the same
+version of quevu as the window inside it:
+
+```
+go run github.com/pablo-botella/quevu/cmd/quevu-apk -id com.example.shop -name Shop -o shop.apk ./cmd/shop
+```
+
+| Option | Effect |
+|---|---|
+| `-id` | The identifier of the application, one per application on the phone. Default `com.example.quevu` |
+| `-name` | The name under its icon |
+| `-version` | Its number, 1 by default. Android refuses to put a lower one over a higher one (`INSTALL_FAILED_VERSION_DOWNGRADE`) |
+| `-arch` | `arm64`, the default, for phones; `amd64` for the emulator; `arm64,amd64` puts both in, and each device takes its own |
+| `-o` | The file to write. Default `app.apk` |
+| `-sdk` | The folder of the SDK. Default `ANDROID_HOME` |
+| `-key` | The keystore to sign with, its password in `QUEVU_APK_PASS`. See below |
+| `-args` | The arguments of the program, separated by spaces |
+| `-http` | Lets the pages of a web tab be of http; Android takes only https otherwise |
+| `-background` | Lets the program go on without its screen (`qandroid`, below); says what for |
+| `-test` | Packs the tests of a Go package, not a program. See below |
+
+`adb`, in `platform-tools` of the SDK, installs it, on the emulator or on
+a phone with USB debugging, or with wireless debugging from Android 11:
+
+```
+adb pair <address>:<port>       # with the code of "Pair device with pairing code"
+adb connect <address>:<port>    # the one "Wireless debugging" shows, another port
+adb install -r shop.apk
+```
+
+**The key.** Android installs only packages that are signed. Without
+`-key`, `quevu-apk` signs with a key for trials, which it makes the first
+time in the folder for caches of the user (`quevu-apk/trial.keystore`)
+and which is good for nothing else. An application that will be updated
+is signed with a key of its own, made once and kept, and every version
+with the same one: Android refuses an update signed with another
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and then the only way is to
+uninstall it, data included. The keystore has one key, with the password
+of the store, as `keytool` of the JDK makes it:
+
+```
+& "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore shop.keystore -alias shop -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shop"
+```
+
+It asks for the password. `quevu-apk` reads it from the variable
+`QUEVU_APK_PASS`, set before calling it with `-key shop.keystore`.
+
+**The icon.** `quevu-apk` puts none in the package yet: Android shows
+its generic one.
+
+**Permissions.** The package asks for the Internet always. With
+`-background` it asks too for what running without a screen takes:
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+`POST_NOTIFICATIONS` and `WAKE_LOCK`. There is no way yet to ask for any
+other.
+
+#### How a program runs there
+
+- `main` starts when the first screen is up, and its end is the end of
+  the application: the screen goes first and the process after it.
+- `os.Args` is the name of the program followed by what `-args` says.
+- `HOME`, and the working folder, is a folder that belongs to the
+  application; `TMPDIR` is its folder for caches. The local time is that
+  of the phone.
+- What the program prints, to its standard output or error, goes to the
+  log of Android under the name `quevu`: `adb logcat -s quevu`.
+- Android ends a program in the background when it wants the memory,
+  and at once, without `OnClose`, when the user slides it out of the
+  recent ones: what matters has to be on disk as it happens.
+- A component that brings Java of its own, as `quevu-webview` and
+  `quevu-dlg` do, keeps it compiled in a file called `quevu_android.dex`
+  in its package: `quevu-apk` puts in the application the one of every
+  package of the program.
+
+Tests are packed with `-test`. They run when the application is opened,
+and what they say is in that log:
+
+```
+go run github.com/pablo-botella/quevu/cmd/quevu-apk -test -arch amd64 -args "-test.v" -o tests.apk ./mypackage
+adb install -r tests.apk
+adb shell am start -n com.example.quevu/com.quevu.Screen
+adb logcat -s quevu
+```
+
+#### Going on without a screen: `quevu/qandroid`
+
+```
+import "github.com/pablo-botella/quevu/qandroid"
+```
+
+Package `qandroid` is for what a program can only ask of Android. The
+window needs none of it: a program imports it if it has a use for it,
+and what it does is the program's to answer for. There is one thing so
+far, to go on running without a screen. Android leaves alone a program
+that says it is working, with a notice that is there all the time:
+
+```go
+err := qandroid.KeepRunning(qandroid.Notice{
+	Title:  "Shop",
+	Text:   "Watching the orders",
+	Stop:   "Stop",
+	Ask:    "Go on watching the orders when this screen is closed?",
+	OnStop: win.Quit,
+})
+```
+
+It is the user who decides. `KeepRunning` asks with the words of `Ask`,
+and from Android 13 Android asks too whether the notice may be shown;
+with a no to either nothing runs, and it returns `ErrRefused`. The notice
+carries a button to stop, and nothing starts again by itself, neither
+after that nor when the phone is turned on. `Release` ends it.
+
+- It waits for the user, so it is not for the goroutine that calls
+  `Run`, and it can only be asked with the screen open (`ErrNoScreen`).
+- The package has to be made with `-background`, saying what for:
+  `quevu-apk -background "Watches the orders of the shop" ...`. Without
+  it, `ErrNotBuilt`. Anywhere but Android, `ErrNotAndroid`.
+- `Awake` keeps the processor going while the phone sleeps; without it
+  the program is still there but stands still for long stretches. It
+  takes battery.
+- Android can still end the program: the user can force it to stop in
+  the settings, and some makers add savings of their own.
 
 ### The window
 
@@ -1191,7 +1391,13 @@ uses `quevu-dlg`, or shows a page of its own in a tab with `quevu-webview`.
   (`qv_view`) and the table of controls (`qv_table`). The macOS side is
   `qv_port_darwin.c` and one file of Objective-C, `qv_cocoa_darwin.m`,
   with the three in it; it keeps memory by hand, with no automatic
-  reference counting. On Linux no
+  reference counting. The Android side is `qv_port_android.c`,
+  `qv_win_android.c` and `qv_host_android.c` (the tabs lent to
+  components), `door_android.go`, which starts `main`, and the screen
+  itself in Java, in `android/java`. `android/classes.sh` compiles that
+  Java into `quevu_android.dex`, which is committed: run it after
+  changing the Java. Go counts Android as Linux, in build tags and in
+  file names, hence the `!android` of the GTK files. On Linux no
   function of GTK is called by its name: each goes through a table that
   is filled when GTK is loaded, written `G(function)(arguments)`, and
   `qv_gtk_syms.sh` writes the list of the functions used
@@ -1200,7 +1406,9 @@ uses `quevu-dlg`, or shows a page of its own in a tab with `quevu-webview`.
   of its own for the life of the window: that is how the window sees that
   the buttons of a control did not change.
 - **Not here yet:** 32-bit builds, and the icon in the notification
-  area outside Windows. On Linux the window is tried by hand. On macOS the
+  area outside Windows. On Android, the icon of the package and any
+  permission beyond those of `-background`. On Linux the window is tried
+  by hand. On macOS the
   workflow of the repository (`.github/workflows/macos.yml`) builds it and
   runs the tests that need no window; the window itself is driven by the
   tests of `quevu-webview` and `quevu-dlg`, which run on a Mac too. The
