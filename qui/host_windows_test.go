@@ -368,9 +368,56 @@ func TestTheWindowWorksUnderADialog(t *testing.T) {
 	}
 	g.Free()
 
+	// A tab asked to the front while its guest waits behind a dialog does
+	// not show an empty page: it comes when the guest is in.
+	d := testguest.New(0, false)
+	go func() { first <- w.Call(testguest.Loop(), d.Ctx()) }()
+	until(t, "the dialog in front of a new tab", func() bool { return d.Seen().Looping })
+	late := testguest.New(0, false)
+	tab = w.OpenHost("Late", late.Table())
+	tab.Select()
+	waitTabs(t, top, "Four", "Late")
+	time.Sleep(100 * time.Millisecond)
+	if _, front := tabTitles(top); front != 0 || late.Seen().Creates != 0 {
+		t.Fatalf("under the dialog the tab in front is %d and the guest was told %+v", front, late.Seen())
+	}
+	d.Release()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the new tab in front", func() bool {
+		_, front := tabTitles(top)
+		return front == 1 && late.Seen().Visible
+	})
+	tab.Close()
+	waitDone(t, "the late tab", tab.Done())
+	late.Free()
+
+	// If another tab is asked for in the meantime, that one stays.
+	go func() { first <- w.Call(testguest.Loop(), d.Ctx()) }()
+	until(t, "the dialog in front of another new tab", func() bool { return d.Seen().Looping })
+	late = testguest.New(0, false)
+	tab = w.OpenHost("Later", late.Table())
+	tab.Select()
+	table.Select()
+	waitTabs(t, top, "Four", "Later")
+	d.Release()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the guest of the other tab", func() bool { return late.Seen().Creates == 1 })
+	time.Sleep(100 * time.Millisecond)
+	if _, front := tabTitles(top); front != 0 || late.Seen().Visible {
+		t.Fatalf("the tab in front is %d, and the guest that waited is seen: %v", front, late.Seen().Visible)
+	}
+	tab.Close()
+	waitDone(t, "the later tab", tab.Done())
+	late.Free()
+	d.Free()
+
 	// Quit under a dialog: the window goes when it returns. The call that
 	// was waiting never runs.
-	d := testguest.New(0, false)
+	d = testguest.New(0, false)
 	go func() { first <- w.Call(testguest.Loop(), d.Ctx()) }()
 	until(t, "the last dialog", func() bool { return d.Seen().Looping })
 	go func() { second <- w.Call(testguest.Nothing(), d.Ctx()) }()

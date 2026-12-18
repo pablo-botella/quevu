@@ -82,6 +82,10 @@ func (w *Window) OpenHost(name string, guest unsafe.Pointer, opts ...TabOption) 
 func (t *HostTab) Rename(name string) { uiTabTitle(t.id, name) }
 
 // Select brings the tab to the front and gives the keyboard to its guest.
+// If the guest waits for its turn to be created, behind a dialog as
+// Window.Call says, the tab comes when that turn does, unless another tab
+// is chosen in the meantime: a page that would stay empty is not put in
+// front.
 func (t *HostTab) Select() { uiTabSelect(t.id) }
 
 // Close closes the tab. It does not wait: Done tells when the guest is
@@ -174,8 +178,9 @@ func (t *HostTab) finish(err error) {
 // as a file dialog does; the window goes on working meanwhile.
 //
 // Calls run one at a time, in order, and so does the creation of guests:
-// a call made while a dialog is open waits for it. Quit, asked for while
-// a call runs, waits for it too.
+// a call made while a dialog is open waits for it. A host tab opened then
+// is in the row of tabs at once, and its guest comes when the dialog is
+// over. Quit, asked for while a call runs, waits for it too.
 //
 // With an error the function did not run and never will, so once Call
 // returns ctx is free either way. The window has to be open: before

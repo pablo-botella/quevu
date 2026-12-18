@@ -1193,6 +1193,7 @@ typedef struct menu_item {
     tab       *tabs; /* in the order they are shown */
     size_t     ntabs, tabs_cap;
     uint32_t   front; /* the tab in front, by its identifier; 0: none */
+    uint32_t   front_wait; /* asked to the front before its guest was in */
     NSString  *texts[QV_TEXT_COUNT];
     menu_item *items;
     size_t     nitems, items_cap;
@@ -1289,6 +1290,16 @@ static NSTextField *edit_box(NSString *cue)
 - (int)current
 {
     return front ? [self tabIndex:front] : -1;
+}
+
+/*
+ * Whether the tab at a position is a host whose guest waits for its turn
+ * to be created, maybe behind a dialog. Until then the page is empty.
+ */
+- (BOOL)guestWaits:(int)i
+{
+    host *g = i >= 0 && (size_t)i < ntabs ? tabs[i].guest : NULL;
+    return g && !g->alive && !g->failed && !(busy && busy_tab == g->id);
 }
 
 /* The source tab at a position, if that is what is there. */
@@ -1443,6 +1454,13 @@ static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
     if (!j->fn) {
         host *g = i >= 0 ? tabs[i].guest : NULL;
         if (g) {
+            if (front_wait == tab_id) {
+                /* Asked to the front while it waited: its turn has come. */
+                front_wait = 0;
+                front = tab_id;
+                [self syncFront];
+                [self showCurrent];
+            }
             /* The toolkit does the fonts and the scale by itself. */
             g->site.size = sizeof g->site;
             g->site.parent = tabs[i].page;
@@ -2246,6 +2264,8 @@ static int64_t picked(NSTextField *box)
     gone_tab = tabs[i];
     memmove(&tabs[i], &tabs[i + 1], (ntabs - (size_t)i - 1) * sizeof *tabs);
     ntabs--;
+    if (front_wait == id)
+        front_wait = 0;
     if (front == id) {
         /* The neighbour comes to the front, if there is one. */
         int next = qv_tab_front_after_remove((size_t)i, ntabs);
@@ -2277,6 +2297,8 @@ static int64_t picked(NSTextField *box)
         return;
     for (i = 0; i < ntabs; i++)
         if (tabs[i].item == item) {
+            /* The user chose: a tab that waited for its guest does not come. */
+            front_wait = 0;
             front = tabs[i].id;
             [self showCurrent];
             if (tabs[i].is_source)
@@ -2469,7 +2491,11 @@ static int64_t picked(NSTextField *box)
         }
         break;
     case QV_TAB_SELECT:
-        if ([self tabIndex:c->id] >= 0) {
+        if ((i = [self tabIndex:c->id]) >= 0) {
+            /* An empty page does not come to the front: it waits for its guest. */
+            front_wait = [self guestWaits:i] ? c->id : 0;
+            if (front_wait)
+                break;
             front = c->id;
             [self syncFront];
             [self showCurrent];

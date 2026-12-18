@@ -1269,6 +1269,10 @@ is given. The rules that matter:
 - Guests are created, and calls run, one at a time and in order. Closing
   a tab while something of its guest runs, and `Quit` while anything
   does, wait for it to return.
+- A tab is in the row as soon as it is opened, but its guest may have to
+  wait behind a dialog to be created, and until then the page is empty.
+  `Select` on such a tab brings it to the front when its turn comes,
+  unless another tab was chosen in the meantime.
 - `Call` and the functions of a guest do not mix: calling `Call` from the
   thread of the window waits forever.
 - A guest speaks to its side of the program with the `emit` of its site:

@@ -240,6 +240,7 @@ typedef struct app {
     tab       *tabs; /* in the order they are shown */
     size_t     ntabs, tabs_cap;
     uint32_t   front; /* the tab in front, by its identifier; 0: none */
+    uint32_t   front_wait; /* asked to the front before its guest was in */
     char      *texts[QV_TEXT_COUNT];
     menu_item *items;
     size_t     nitems, items_cap;
@@ -277,6 +278,16 @@ static int tab_index(const app *a, uint32_t id)
 static int current(const app *a)
 {
     return a->front ? tab_index(a, a->front) : -1;
+}
+
+/*
+ * Whether the tab at a position is a host whose guest waits for its turn
+ * to be created, maybe behind a dialog. Until then the page is empty.
+ */
+static int guest_waits(const app *a, int i)
+{
+    const host *g = i >= 0 && (size_t)i < a->ntabs ? a->tabs[i].guest : NULL;
+    return g && !g->alive && !g->failed && !(a->busy && a->busy_tab == g->id);
 }
 
 /* The source tab at a position, if that is what is there. */
@@ -1116,6 +1127,13 @@ static void run_job(app *a)
     if (!j->fn) {
         host *g = i >= 0 ? a->tabs[i].guest : NULL;
         if (g) {
+            if (a->front_wait == tab_id) {
+                /* Asked to the front while it waited: its turn has come. */
+                a->front_wait = 0;
+                a->front = tab_id;
+                sync_front(a);
+                show_current(a);
+            }
             /* The toolkit does the fonts and the scale by itself. */
             g->site.size = sizeof g->site;
             g->site.parent = a->tabs[i].page;
@@ -1275,6 +1293,8 @@ static void tab_remove(app *a, uint32_t id)
     gone = a->tabs[i];
     memmove(&a->tabs[i], &a->tabs[i + 1], (a->ntabs - (size_t)i - 1) * sizeof *a->tabs);
     a->ntabs--;
+    if (a->front_wait == id)
+        a->front_wait = 0;
     if (a->front == id) {
         /* The neighbour comes to the front, if there is one. */
         int next = qv_tab_front_after_remove((size_t)i, a->ntabs);
@@ -1316,6 +1336,8 @@ static void on_switch_page(GtkNotebook *notebook, GtkWidget *page, guint index, 
     (void)page;
     if (a->syncing || a->gone || index >= a->ntabs)
         return;
+    /* The user chose: a tab that waited for its guest does not come. */
+    a->front_wait = 0;
     a->front = a->tabs[index].id;
     show_current(a);
     if ((s = source_at(a, (int)index)) != NULL)
@@ -1512,7 +1534,11 @@ static int apply(app *a, qv_cmd *c)
         }
         break;
     case QV_TAB_SELECT:
-        if (tab_index(a, c->id) >= 0) {
+        if ((i = tab_index(a, c->id)) >= 0) {
+            /* An empty page does not come to the front: it waits for its guest. */
+            a->front_wait = guest_waits(a, i) ? c->id : 0;
+            if (a->front_wait)
+                break;
             a->front = c->id;
             sync_front(a);
             show_current(a);
