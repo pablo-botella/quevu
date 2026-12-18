@@ -209,8 +209,14 @@ func classesOf(o options, env []string) (dex []string, program string, err error
 
 // manifestOf writes the manifest. What runs without a screen is in it only
 // when asked for: a package that does not need it does not say it may.
+// Tests may load pages of http, as those of the servers they start:
+// Android lets nothing else do it unless it says so.
 func manifestOf(o options, program string) string {
-	permissions, service := "", ""
+	permissions, service, cleartext := "", "", ""
+	if o.test {
+		cleartext = `
+      android:usesCleartextTraffic="true"`
+	}
 	if o.background != "" {
 		permissions = `
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -226,7 +232,7 @@ func manifestOf(o options, program string) string {
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">
   <uses-permission android:name="android.permission.INTERNET"/>%s
   <application android:label="%s" android:allowBackup="false" android:hasCode="true"
-      android:enableOnBackInvokedCallback="true">
+      android:enableOnBackInvokedCallback="true"%s>
     <meta-data android:name="quevu.args" android:value="%s"/>
     <activity android:name="com.quevu.Screen" android:exported="true" android:launchMode="singleTask"
         android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
@@ -238,7 +244,7 @@ func manifestOf(o options, program string) string {
     </activity>%s
   </application>
 </manifest>
-`, html.EscapeString(o.id), permissions, html.EscapeString(o.name),
+`, html.EscapeString(o.id), permissions, html.EscapeString(o.name), cleartext,
 		html.EscapeString(strings.TrimSpace(program+" "+o.args)), service)
 }
 
