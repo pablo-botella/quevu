@@ -541,6 +541,15 @@ int qv_host_load(JNIEnv *env, jclass core)
     return (*env)->RegisterNatives(env, core, methods, sizeof methods / sizeof *methods) == JNI_OK;
 }
 
+static JavaVM *java;
+
+void *quevu_android_java(void **app)
+{
+    if (app)
+        *app = android.app;
+    return java;
+}
+
 void qv_host_start(jobject app)
 {
     j_host_add = qv_java_method("hostAdd", "(ILjava/lang/String;I)Landroid/view/ViewGroup;");
@@ -552,6 +561,7 @@ void qv_host_start(jobject app)
     android.size = sizeof android;
     android.env = qv_env;
     android.app = (*qv_env)->NewGlobalRef(qv_env, app);
+    (*qv_env)->GetJavaVM(qv_env, &java);
     android.start = on_start;
     android.hold = on_hold;
     android.release = on_release;
