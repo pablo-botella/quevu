@@ -62,7 +62,7 @@ module of its own, taken only by who needs it:
 |---|---|
 | `quevu` | Starts and stops the pieces of a program in order, gives each one a log of its own, and shows it all in a window. Its packages: `quevu/qkernel`: contracts, the hub (`qkernel.QHub`), the router of the standard logger (`qkernel.LogRouter`) and lifecycle coordination; `quevu/qpanel`, the screen of a log; `quevu/qtxt`, a log in a text file and its stored-data provider; `quevu/qui`, the window, built into the executable; and `quevu/qandroid`, what a program can only ask of Android. With them, the command `quevu-apk`, which makes an application of Android from a program (this module) |
 | `quevu-webview` | Shows a page of the web in a tab of the window. The program can serve it itself, with no port. |
-| `quevu-dlg` | Asks the user for a few things in the window: forms, and the file and folder pickers of the system (Windows, Linux and macOS, where nobody has tried them by hand yet; on Android the forms, with no pickers yet). |
+| `quevu-dlg` | Asks the user for a few things in the window: forms, and the file and folder pickers of the system (Windows, Linux and macOS, this one not tried by hand yet; on Android the forms, with no pickers yet). |
 | `quevu-sql` | Keeps a log in a SQL database (SQLite, MySQL) and reads it back. |
 | `quevu-syslog` | Writes a log to the system log, or reads the system log into one (Windows only for now). |
 | `quevu-pipe` | Puts what another program prints into a log. |
