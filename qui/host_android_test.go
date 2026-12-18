@@ -362,7 +362,8 @@ func TestAnAnswerByHand(t *testing.T) {
 	g.Free()
 }
 
-// A guest does not notice that its screen is another.
+// A guest does not notice that its screen is another: it is in its place,
+// with what was written and with the keyboard.
 func TestTheScreenIsMadeAgain(t *testing.T) {
 	w := NewWindow("qui screen test")
 	g := testguest.New(0)
@@ -373,16 +374,28 @@ func TestTheScreenIsMadeAgain(t *testing.T) {
 	whole := func(what string) testguest.Seen {
 		t.Helper()
 		until(t, what, func() bool { s := do(t, w, g, testguest.Look); return s.InPlace })
+		until(t, what+", the keyboard", func() bool { return do(t, w, g, testguest.Look).Focused })
 		s := g.Seen()
 		if !s.Typed || !s.Visible || s.Creates != 1 || s.Destroys != 0 {
 			t.Fatalf("%s: %+v", what, s)
 		}
 		return s
 	}
+	// A new screen: qui gives the guest the keyboard, as when its tab is
+	// chosen, and only once.
+	given := func(what string, before int) {
+		t.Helper()
+		until(t, what, func() bool { return g.Seen().Focuses > before })
+		if s := g.Seen(); s.Focuses != before+1 || s.LastFocus != 0 {
+			t.Fatalf("%s: %+v", what, s)
+		}
+	}
 	whole("at first")
+	focuses := g.Seen().Focuses
 	do(t, w, g, testguest.Remake)
 	time.Sleep(time.Second)
 	whole("in a screen made again")
+	given("the keyboard in a screen made again", focuses)
 
 	// Turned, it is the same screen with another shape.
 	do(t, w, g, testguest.Landscape)
@@ -398,13 +411,16 @@ func TestTheScreenIsMadeAgain(t *testing.T) {
 	if testguest.API() >= 31 {
 		do(t, w, g, testguest.Day)
 		time.Sleep(time.Second)
-		styles := g.Seen().Styles
+		styles, focuses := g.Seen().Styles, g.Seen().Focuses
 		do(t, w, g, testguest.Night)
 		until(t, "the dark theme", func() bool { return g.Seen().Styles == styles+1 })
 		whole("in the dark")
+		given("the keyboard in the dark", focuses)
+		focuses = g.Seen().Focuses
 		do(t, w, g, testguest.Day)
 		until(t, "the light theme", func() bool { return g.Seen().Styles == styles+2 })
 		whole("in the light")
+		given("the keyboard in the light", focuses)
 	}
 	tab.Close()
 	waitDone(t, "the tab", tab.Done())

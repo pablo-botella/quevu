@@ -139,7 +139,8 @@ final class Core {
     private static boolean loaded;
 
     /** A new screen: from here on it shows what there is. The first one starts the program. */
-    static void screenHere(Screen s, String args) {
+    static void screenHere(final Screen s, String args) {
+        boolean again = loaded;
         screen = s;
         Application app = s.getApplication();
         if (context == null)
@@ -162,6 +163,16 @@ final class Core {
                 style(t.id);
             }
         }
+        // The keyboard goes back to the tab in front, as when it is chosen,
+        // once the new screen is in its window.
+        if (again)
+            s.getWindow().getDecorView().post(new Runnable() {
+                @Override
+                public void run() {
+                    if (screen == s && front != 0)
+                        inFront(front, true);
+                }
+            });
     }
 
     static void screenGone(Screen s) {
