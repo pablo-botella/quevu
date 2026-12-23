@@ -120,6 +120,8 @@ of the desktop it is on. What it does is the same, but for this:
   `TrayBehavior` do nothing, and
   `WithTray` is left out: closing the window means exiting, since there
   would be nowhere to bring it back from.
+- **The icon of the program, `Icon`, is set on Windows only.** Elsewhere
+  the window has the one its system gives it.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
@@ -350,6 +352,7 @@ when it first shows.
 | `OnReady(fn)` | Runs `fn` once the window is on the screen. Never runs if it cannot be created |
 | `OnClose(fn)` | Runs `fn` every time the user asks to close. The window stays until `Quit`. With none set, asking closes |
 | `Show(visible)` | Hides or shows the window |
+| `Icon(ico)` | Gives the window the icon of the program, from the bytes of an `.ico` file. See below |
 | `Settings(id, value)` | Says how the window behaves from now on. See below |
 | `Tray(on)` | An icon in the notification area to hide in when minimized: `Settings(TrayBehavior, MinimizeToTray)`, or zero |
 | `SetText(id, text)` | Changes one of the texts of the window |
@@ -359,6 +362,28 @@ when it first shows.
 Closing is an event like any other. Nothing stops in order unless the
 application does it in `OnClose` before calling `Quit`, and nothing stops
 it from calling `Quit` at once: orderly or abrupt is its choice.
+
+### The icon of the program
+
+```go
+//go:embed app.ico
+var icon []byte
+
+w := qui.NewWindow("Orders")
+w.Icon(icon)
+```
+
+- It is the icon of the title bar, of the task bar and of the list of
+  windows, and the one in the notification area while there is one.
+- The bytes are those of an `.ico` file. Of the sizes it has the window
+  takes the nearest to each place, and again when the scale of the
+  screen changes: a file with several sizes looks well everywhere.
+- It may be called at any time, before `Run` or while the window is
+  there; the last one stands. With nil, or with bytes that are not an
+  `.ico` file, the icon is the one the system gives every program.
+- The icon the file manager shows for the program is not this one: that
+  is a resource of the executable, which is the program's to add.
+- On Windows only. Elsewhere `Icon` does nothing.
 
 ### Settings
 

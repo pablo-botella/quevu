@@ -214,6 +214,7 @@ void qv_cmd_free(qv_cmd *c)
     if (!c)
         return;
     free(c->text);
+    free(c->data);
     qv_verbs_free(&c->verbs);
     for (i = 0; i < c->nlines; i++)
         qv_line_free(&c->lines[i]);

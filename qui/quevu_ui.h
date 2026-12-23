@@ -394,6 +394,19 @@ void quevu_ui_setting(uint32_t id, uint32_t value);
  */
 void quevu_ui_tray(uint32_t enabled);
 
+/*
+ * Gives the window the icon of the program: the bytes of an .ico file,
+ * which are copied. It is the one of the title bar, of the task bar and
+ * of the list of windows, and the one in the notification area. Of the
+ * sizes the file has, the window takes the nearest to each place. With
+ * no bytes, or with bytes that are not an .ico file, the icon is the one
+ * the system gives every program, as when a window starts. It may be
+ * called at any time and as often as the host wants; the last one stands.
+ *
+ * On Windows only: elsewhere it does nothing.
+ */
+void quevu_ui_icon(const uint8_t *ico, uint32_t len);
+
 /* Shows or hides the window. */
 void quevu_ui_show(uint32_t visible);
 

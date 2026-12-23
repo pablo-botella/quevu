@@ -580,6 +580,17 @@ void quevu_ui_tray(uint32_t enabled)
     quevu_ui_setting(QUEVU_SETTING_TRAY, enabled ? QUEVU_TRAY_MINIMIZE : 0);
 }
 
+void quevu_ui_icon(const uint8_t *ico, uint32_t len)
+{
+    qv_cmd *c = qv_cmd_new(QV_ICON);
+    if (ico && len) {
+        c->data = qv_alloc(len);
+        memcpy(c->data, ico, len);
+        c->ndata = len;
+    }
+    qv_post(c);
+}
+
 void quevu_ui_show(uint32_t visible)
 {
     post_flag(QV_SHOW, 0, visible != 0);
