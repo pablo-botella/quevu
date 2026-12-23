@@ -144,6 +144,23 @@ func (w *Window) Tray(on bool) {
 	}
 }
 
+// Icon gives the window the icon of the program: the bytes of an .ico
+// file, as a program has them with go:embed. It is the one of the title
+// bar, of the task bar and of the list of windows, and the one in the
+// notification area while there is one there. Of the sizes the file has
+// the window takes the nearest to each place, so a file with several
+// looks well everywhere.
+//
+// It may be called at any time, before the window shows or while it
+// runs; the last one stands. With nil, or with bytes that are not an
+// .ico file, the icon is the one the system gives every program, as when
+// a window starts.
+//
+// On Windows only: elsewhere it does nothing. The icon the file manager
+// shows for the program is not this one: that is a resource of the
+// executable.
+func (w *Window) Icon(ico []byte) { uiIcon(ico) }
+
 // Show puts the window on the screen, or hides it without closing it.
 func (w *Window) Show(visible bool) { uiShow(flag(visible)) }
 

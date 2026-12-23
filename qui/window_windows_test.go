@@ -120,6 +120,9 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	quit.Separator()
 	forced := quit.Add("Forced", say("forced"))
 
+	// The icon of the program, given before there is a window.
+	w.Icon(testIcon(16, 32))
+
 	w.OnClose(say("close"))
 	w.OnReady(say("ready"))
 
@@ -132,6 +135,23 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	}()
 	expect(t, said, "ready")
 	top := topWindow(t, title)
+
+	// The window has the icon it was given, in its two sizes. Without one,
+	// or with something that is not one, it has the system's: none of its
+	// own. Bytes that lie about what they hold do no harm.
+	waitIcon(t, top, true)
+	w.Icon(nil)
+	waitIcon(t, top, false)
+	w.Icon(testIcon(32))
+	waitIcon(t, top, true)
+	w.Icon([]byte("this is not an icon"))
+	waitIcon(t, top, false)
+	lies := testIcon(16)
+	lies[14], lies[15], lies[16], lies[17] = 0xff, 0xff, 0xff, 0x7f // its size
+	w.Icon(lies)
+	w.Icon(testIcon(16, 32)[:40])
+	w.Icon(testIcon(16, 32))
+	waitIcon(t, top, true)
 
 	// The heavier tab goes first, whatever the order they were opened in.
 	waitTabs(t, top, "Services", "log")

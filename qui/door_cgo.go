@@ -145,6 +145,14 @@ func uiMenuRemove(item uint32) { C.quevu_ui_menu_remove(C.uint32_t(item)) }
 
 func uiSetting(id, value uint32) { C.quevu_ui_setting(C.uint32_t(id), C.uint32_t(value)) }
 
+func uiIcon(ico []byte) {
+	if len(ico) == 0 {
+		C.quevu_ui_icon(nil, 0)
+		return
+	}
+	C.quevu_ui_icon((*C.uint8_t)(unsafe.Pointer(&ico[0])), C.uint32_t(len(ico)))
+}
+
 func uiShow(visible uint32) { C.quevu_ui_show(C.uint32_t(visible)) }
 
 // uiNextEvent waits for the next thing the user did: 1 with the event, 0

@@ -163,6 +163,7 @@ enum {
     QV_SHOW,            /* full: visible                                  */
     QV_HOST_ADD,        /* id, text: title, weight, guest                 */
     QV_CALL,            /* id, tab, fn, ctx                               */
+    QV_ICON,            /* data, ndata: an .ico file; none, the system's  */
     QV_QUIT
 };
 
@@ -177,6 +178,8 @@ typedef struct qv_cmd {
     int       full;
     int       history;
     uint16_t *text;
+    uint8_t  *data;
+    uint32_t  ndata;
     qv_verbs  verbs;
     qv_line  *lines;
     uint32_t  nlines;

@@ -280,6 +280,62 @@ func choose(top uintptr, l menuLine) { procPostMessage.Call(top, wmCommand, uint
 // askToClose does what the cross of the window does.
 func askToClose(top uintptr) { procPostMessage.Call(top, wmClose, 0, 0) }
 
+// testIcon is an .ico file with one opaque square of each of the sizes
+// given, in 32 bits.
+func testIcon(sizes ...int) []byte {
+	le := func(b []byte, v uint32, n int) []byte {
+		for i := 0; i < n; i++ {
+			b = append(b, byte(v>>(8*i)))
+		}
+		return b
+	}
+	var images [][]byte
+	for _, s := range sizes {
+		var img []byte
+		img = le(img, 40, 4) // BITMAPINFOHEADER
+		img = le(img, uint32(s), 4)
+		img = le(img, uint32(2*s), 4) // the picture and its mask
+		img = le(img, 1, 2)
+		img = le(img, 32, 2)
+		img = append(img, make([]byte, 24)...)
+		for i := 0; i < s*s; i++ {
+			img = append(img, 0x20, 0x80, 0xe0, 0xff)
+		}
+		img = append(img, make([]byte, ((s+31)/32)*4*s)...)
+		images = append(images, img)
+	}
+	ico := le(le(le(nil, 0, 2), 1, 2), uint32(len(sizes)), 2)
+	at := 6 + 16*len(sizes)
+	for i, s := range sizes {
+		ico = append(ico, byte(s), byte(s), 0, 0)
+		ico = le(ico, 1, 2)
+		ico = le(ico, 32, 2)
+		ico = le(ico, uint32(len(images[i])), 4)
+		ico = le(ico, uint32(at), 4)
+		at += len(images[i])
+	}
+	for _, img := range images {
+		ico = append(ico, img...)
+	}
+	return ico
+}
+
+// waitIcon waits until the window has an icon of its own, big and small,
+// or until it has none.
+func waitIcon(t *testing.T, top uintptr, want bool) {
+	t.Helper()
+	const wmGetIcon, iconSmall, iconBig = 0x007f, 0, 1
+	var big, small uintptr
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		big, _, _ = procSendMessage.Call(top, wmGetIcon, iconBig, 0)
+		small, _, _ = procSendMessage.Call(top, wmGetIcon, iconSmall, 0)
+		if (big != 0) == want && (small != 0) == want {
+			return
+		}
+	}
+	t.Fatalf("the icon of the window: big %#x, small %#x; one of its own: %v", big, small, want)
+}
+
 // minimize asks the window to minimize, the way its box in the title bar
 // does.
 func minimize(top uintptr) { procPostMessage.Call(top, wmSysCommand, scMinimize, 0) }

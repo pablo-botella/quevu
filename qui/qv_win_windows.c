@@ -169,6 +169,9 @@ typedef struct app {
     size_t    nitems, items_cap;
     UINT      next_cmd;
     int       tray, tray_shown;
+    uint8_t  *ico;        /* the .ico file the host gave, if it gave one */
+    uint32_t  nico;
+    HICON     icon_big, icon_small; /* made from it, at the scale of now */
     int       applying, again; /* a batch of commands is being applied; more came */
     job      *jobs;
     int       busy;       /* a job is running...                        */
@@ -1112,6 +1115,84 @@ static void menu_remove(app *a, uint32_t id)
     free(gone.label);
 }
 
+/* ---- the icon of the program ---- */
+
+static uint32_t le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+
+/*
+ * The icon of an .ico file that suits a place of want pixels: the
+ * smallest that is at least that big, or else the biggest there is, and
+ * of two of a size the one with more colours. NULL if the bytes are not
+ * an .ico file or none of its images can be made: they come from the
+ * host, so nothing in them is taken for granted.
+ */
+static HICON icon_from(const uint8_t *d, uint32_t n, int want)
+{
+    uint32_t count, i, best_off = 0, best_size = 0, best_bpp = 0;
+    int      best_w = 0;
+
+    if (!d || n < 6 || le16(d) != 0 || le16(d + 2) != 1)
+        return NULL;
+    count = le16(d + 4);
+    if ((n - 6) / 16 < count)
+        return NULL;
+    for (i = 0; i < count; i++) {
+        const uint8_t *e = d + 6 + 16 * i;
+        int      w = e[0] ? e[0] : 256;
+        uint32_t bpp = le16(e + 6), size = le32(e + 8), off = le32(e + 12);
+        int      better;
+        if (!size || off > n || size > n - off)
+            continue;
+        if (!best_size)
+            better = 1;
+        else if (w >= want)
+            better = best_w < want || w < best_w || (w == best_w && bpp > best_bpp);
+        else
+            better = best_w < want && (w > best_w || (w == best_w && bpp > best_bpp));
+        if (better)
+            best_w = w, best_bpp = bpp, best_off = off, best_size = size;
+    }
+    if (!best_size)
+        return NULL;
+    return CreateIconFromResourceEx((PBYTE)(d + best_off), best_size, TRUE, 0x00030000, want, want, LR_DEFAULTCOLOR);
+}
+
+/* The icon the notification area shows: the program's, or the system's. */
+static HICON tray_hicon(const app *a)
+{
+    return a->icon_small ? a->icon_small : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+}
+
+/*
+ * Makes the icons again from what the host gave, at the scale of now, and
+ * puts them where they go. With nothing given, or nothing that can be
+ * made, the window goes back to the icon of its class: the system's.
+ */
+static void apply_icon(app *a)
+{
+    HICON old_big = a->icon_big, old_small = a->icon_small;
+
+    a->icon_big = icon_from(a->ico, a->nico, GetSystemMetricsForDpi(SM_CXICON, a->dpi));
+    a->icon_small = icon_from(a->ico, a->nico, GetSystemMetricsForDpi(SM_CXSMICON, a->dpi));
+    SendMessageW(a->hwnd, WM_SETICON, ICON_BIG, (LPARAM)a->icon_big);
+    SendMessageW(a->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)a->icon_small);
+    if (a->tray_shown) {
+        NOTIFYICONDATAW nid = {0};
+        nid.cbSize = sizeof nid;
+        nid.hWnd = a->hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_ICON;
+        nid.hIcon = tray_hicon(a);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    /* Now that nothing shows them. */
+    if (old_big)
+        DestroyIcon(old_big);
+    if (old_small)
+        DestroyIcon(old_small);
+}
+
 /* ---- the notification area ---- */
 
 static void tray_icon(app *a, int show)
@@ -1123,7 +1204,7 @@ static void tray_icon(app *a, int show)
     if (show && !a->tray_shown) {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_QV_TRAY;
-        nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+        nid.hIcon = tray_hicon(a);
         lstrcpynW(nid.szTip, ws(a->title), (int)(sizeof nid.szTip / sizeof nid.szTip[0]));
         a->tray_shown = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
     } else if (!show && a->tray_shown) {
@@ -1694,6 +1775,13 @@ static int apply(app *a, qv_cmd *c)
             restore(a);
         break;
     }
+    case QV_ICON:
+        free(a->ico);
+        a->ico = c->data;
+        a->nico = c->ndata;
+        c->data = NULL;
+        apply_icon(a);
+        break;
     case QV_SHOW:
         if (c->full)
             restore(a);
@@ -1907,6 +1995,8 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         const RECT *r = (const RECT *)lparam;
         a->dpi = HIWORD(wparam) > 96 ? HIWORD(wparam) : 96;
         rescale(a);
+        if (a->ico)
+            apply_icon(a);
         SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         layout(a);
         return 0;
@@ -1971,6 +2061,11 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             if (a->tabs[i].guest)
                 end_guest(a->tabs[i].guest);
         tray_icon(a, 0);
+        /* The icons of the program go with the window that showed them. */
+        free(a->ico);
+        a->ico = NULL;
+        a->nico = 0;
+        apply_icon(a);
         PostQuitMessage(0);
         return 0;
     }
