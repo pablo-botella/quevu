@@ -136,6 +136,7 @@ typedef struct tab {
     HWND     page;
     WCHAR   *note;   /* what the host has to say in the status strip     */
     int      unseen; /* output arrived while another tab was in front    */
+    int      closable; /* it carries a mark to ask for it to be closed   */
     int      is_source;
     source   s;
     controls c;
@@ -163,6 +164,8 @@ typedef struct app {
     size_t    ntabs, tabs_cap;
     uint32_t  front; /* the tab in front, by its identifier; 0: none */
     uint32_t  front_wait; /* asked to the front before its guest was in */
+    uint32_t  x_hot;      /* the tab whose closing mark the pointer is on */
+    uint32_t  x_down;     /* the one whose mark is being pressed          */
     WCHAR    *texts[QV_TEXT_COUNT];
     HMENU     bar, tray_menu;
     menu_item *items;
@@ -389,16 +392,186 @@ static void set_tab_text(const app *a, UINT msg, size_t i, const WCHAR *text)
 }
 
 /*
+ * The closing mark of a tab. The row of tabs is the system's, which draws
+ * every tab and knows nothing of such a mark: the name of the tab is
+ * followed by blank room, and the mark is drawn over that room once the
+ * system has painted. The mark is a square at the right end of the tab.
+ */
+#define X_SIZE 14 /* side of the square, at 96 dpi */
+#define X_GAP   4 /* between the name and the square  */
+#define X_EDGE  5 /* between the square and the end of the tab */
+
+/* Blank text as wide as the room the mark needs; the caller frees it. */
+static WCHAR *x_room(const app *a)
+{
+    HDC     dc = GetDC(a->tabs_ctl);
+    HGDIOBJ old = SelectObject(dc, a->font_ui);
+    SIZE    one = {0};
+    int     want = sc(a, X_SIZE + X_GAP), n, k;
+    WCHAR  *room;
+
+    /* No-break spaces: ordinary ones at the end of a text may not count. */
+    GetTextExtentPoint32W(dc, L"\x00A0", 1, &one);
+    SelectObject(dc, old);
+    ReleaseDC(a->tabs_ctl, dc);
+    n = one.cx > 0 ? (want + one.cx - 1) / one.cx : 4;
+    room = qv_alloc(((size_t)n + 1) * sizeof *room);
+    for (k = 0; k < n; k++)
+        room[k] = L'\x00A0';
+    room[n] = 0;
+    return room;
+}
+
+/* Where the mark of the tab at a position is; 0 if it has none. */
+static int x_rect(const app *a, size_t i, RECT *r)
+{
+    RECT item;
+    int  size = sc(a, X_SIZE);
+
+    if (!a->tabs[i].closable || !SendMessageW(a->tabs_ctl, TCM_GETITEMRECT, i, (LPARAM)&item))
+        return 0;
+    r->right = item.right - sc(a, X_EDGE);
+    r->left = r->right - size;
+    r->top = item.top + (item.bottom - item.top - size) / 2;
+    r->bottom = r->top + size;
+    return 1;
+}
+
+/* The tab whose mark holds a point of the row of tabs; 0: none. */
+static uint32_t x_at(const app *a, LPARAM where)
+{
+    POINT  p;
+    RECT   r;
+    size_t i;
+
+    p.x = (short)LOWORD(where);
+    p.y = (short)HIWORD(where);
+    for (i = 0; i < a->ntabs; i++)
+        if (x_rect(a, i, &r) && PtInRect(&r, p))
+            return a->tabs[i].id;
+    return 0;
+}
+
+/* Draws the marks over what the system painted. */
+static void draw_xs(const app *a)
+{
+    HDC    dc = NULL;
+    size_t i;
+
+    for (i = 0; i < a->ntabs; i++) {
+        const tab *t = &a->tabs[i];
+        RECT    r;
+        HPEN    pen;
+        HGDIOBJ old;
+        int     hot, m, w = sc(a, 1) > 0 ? sc(a, 1) : 1;
+
+        if (!x_rect(a, i, &r))
+            continue;
+        if (!dc)
+            dc = GetDC(a->tabs_ctl);
+        /* Lit while the pointer is on it; darker while it is pressed. */
+        hot = a->x_down ? a->x_down == t->id && a->x_hot == t->id : a->x_hot == t->id;
+        if (hot) {
+            HBRUSH fill = CreateSolidBrush(a->x_down ? RGB(196, 43, 28) : RGB(232, 17, 35));
+            FillRect(dc, &r, fill);
+            DeleteObject(fill);
+        }
+        pen = CreatePen(PS_SOLID, w, hot ? RGB(255, 255, 255) : GetSysColor(COLOR_BTNTEXT));
+        old = SelectObject(dc, pen);
+        m = sc(a, 4);
+        MoveToEx(dc, r.left + m, r.top + m, NULL);
+        LineTo(dc, r.right - m, r.bottom - m);
+        MoveToEx(dc, r.right - m - 1, r.top + m, NULL);
+        LineTo(dc, r.left + m - 1, r.bottom - m);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+    if (dc)
+        ReleaseDC(a->tabs_ctl, dc);
+}
+
+/*
+ * What the row of tabs does besides what the system makes it do: it draws
+ * the closing marks and hears the pointer on them. A press on a mark is
+ * not a press on its tab, so it does not bring the tab to the front; the
+ * host is told when the button is let go still on the mark.
+ */
+static LRESULT CALLBACK tabs_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR sid, DWORD_PTR ref)
+{
+    app     *a = (app *)ref;
+    uint32_t id;
+
+    switch (msg) {
+    case WM_PAINT: {
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        draw_xs(a);
+        return r;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        if ((id = x_at(a, lparam)) != 0) {
+            a->x_down = a->x_hot = id;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (a->x_down) {
+            id = a->x_down;
+            a->x_down = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            if (x_at(a, lparam) == id)
+                qv_emit(QUEVU_EV_TAB_CLOSE, id, 0, 0, 0);
+            return 0;
+        }
+        break;
+    case WM_CAPTURECHANGED:
+        if (a->x_down) {
+            a->x_down = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        break;
+    case WM_MOUSEMOVE:
+        if ((id = x_at(a, lparam)) != a->x_hot) {
+            a->x_hot = id;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        if (id) {
+            /* To hear when the pointer leaves the row from over a mark. */
+            TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (a->x_hot) {
+            a->x_hot = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, tabs_proc, sid);
+        break;
+    default:
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+/*
  * Writes the title of a tab, with a mark if it holds output nobody has
- * looked at.
+ * looked at, and the room for its closing mark if it has one.
  */
 static void retitle(const app *a, size_t i)
 {
     const tab *t = &a->tabs[i];
-    if (t->unseen) {
-        WCHAR *label = wjoin(t->title, L" \x2022", L"");
+    if (t->unseen || t->closable) {
+        WCHAR *room = t->closable ? x_room(a) : NULL;
+        WCHAR *label = wjoin(t->title, t->unseen ? L" \x2022" : L"", room ? room : L"");
         set_tab_text(a, TCM_SETITEMW, i, label);
         free(label);
+        free(room);
     } else {
         set_tab_text(a, TCM_SETITEMW, i, t->title);
     }
@@ -1618,6 +1791,12 @@ static void tab_remove(app *a, uint32_t id)
     emit_end(&gone);
     free_tab(&gone);
     SendMessageW(a->tabs_ctl, TCM_DELETEITEM, (WPARAM)i, 0);
+    if (a->x_hot == id)
+        a->x_hot = 0;
+    if (a->x_down == id) {
+        a->x_down = 0;
+        ReleaseCapture();
+    }
     if (a->front_wait == id)
         a->front_wait = 0;
     if (a->front == id) {
@@ -1660,6 +1839,15 @@ static int apply(app *a, qv_cmd *c)
             retitle(a, (size_t)i);
             /* A longer name can make the row of tabs taller. */
             layout(a);
+        }
+        break;
+    case QV_TAB_CLOSABLE:
+        if ((i = tab_index(a, c->id)) >= 0 && !a->tabs[i].closable) {
+            a->tabs[i].closable = 1;
+            retitle(a, (size_t)i);
+            /* The room for the mark makes the tab wider. */
+            layout(a);
+            InvalidateRect(a->tabs_ctl, NULL, FALSE);
         }
         break;
     case QV_TAB_SELECT:
@@ -1855,6 +2043,9 @@ static void rescale(app *a)
     SendMessageW(a->tabs_ctl, WM_SETFONT, (WPARAM)a->font_ui, 1);
     for (i = 0; i < a->ntabs; i++) {
         tab *t = &a->tabs[i];
+        /* The room for a closing mark is counted in the font of now. */
+        if (t->closable)
+            retitle(a, i);
         if (t->is_source) {
             source  *s = &t->s;
             HWND     ui[7] = {s->strip, s->find_edit, s->history, s->from_label, s->from_pick, s->to_label, s->to_pick};
@@ -2181,6 +2372,7 @@ int qv_win_run(const uint16_t *title)
     a->tabs_ctl = CreateWindowExW(0, WC_TABCONTROLW, NULL, WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 0, 0, 0, hwnd,
                                   NULL, hinst, NULL);
     SendMessageW(a->tabs_ctl, WM_SETFONT, (WPARAM)a->font_ui, 1);
+    SetWindowSubclass(a->tabs_ctl, tabs_proc, 1, (DWORD_PTR)a);
     layout(a);
 
     /*

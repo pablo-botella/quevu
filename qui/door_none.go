@@ -27,6 +27,7 @@ func uiText(uint32, string)                               {}
 func uiConsoleAdd(string, int32) uint32                   { return 0 }
 func uiControlsAdd(string, int32) uint32                  { return 0 }
 func uiTabTitle(uint32, string)                           {}
+func uiTabClosable(uint32)                                {}
 func uiTabSelect(uint32)                                  {}
 func uiTabRemove(uint32)                                  {}
 func uiTabNote(uint32, string)                            {}

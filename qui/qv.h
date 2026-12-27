@@ -164,6 +164,7 @@ enum {
     QV_HOST_ADD,        /* id, text: title, weight, guest                 */
     QV_CALL,            /* id, tab, fn, ctx                               */
     QV_ICON,            /* data, ndata: an .ico file; none, the system's  */
+    QV_TAB_CLOSABLE,    /* id                                             */
     QV_QUIT
 };
 

@@ -141,6 +141,7 @@ extern "C" {
 #define QUEVU_EV_CALL_END       13u /* id: call; op 1: it ran; 0: it never will    */
 #define QUEVU_EV_GUEST          14u /* id: host tab; op, and data with its n       */
                                     /* bytes: what its guest sent                  */
+#define QUEVU_EV_TAB_CLOSE      15u /* id: tab; the user asked to close it         */
 
 /* A chunk of output: one line of a console. */
 typedef struct quevu_ui_chunk {
@@ -234,6 +235,14 @@ uint32_t quevu_ui_call(uint32_t tab, quevu_call fn, void *ctx);
 
 /* Changes the name of a tab. */
 void quevu_ui_tab_title(uint32_t tab, const char *title);
+
+/*
+ * Gives a tab a mark of its own to ask for it to be closed. Pressing it
+ * closes nothing: it sends QUEVU_EV_TAB_CLOSE, and the host does what it
+ * sees fit. It is said once, right after opening the tab, and stays. Only
+ * the window of Windows draws it so far; the others ignore it.
+ */
+void quevu_ui_tab_closable(uint32_t tab);
 
 /* Brings a tab to the front. */
 void quevu_ui_tab_select(uint32_t tab);

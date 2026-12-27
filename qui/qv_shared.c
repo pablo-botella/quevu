@@ -443,6 +443,11 @@ void quevu_ui_tab_select(uint32_t tab)
     post_id(QV_TAB_SELECT, tab);
 }
 
+void quevu_ui_tab_closable(uint32_t tab)
+{
+    post_id(QV_TAB_CLOSABLE, tab);
+}
+
 void quevu_ui_tab_remove(uint32_t tab)
 {
     post_id(QV_TAB_REMOVE, tab);

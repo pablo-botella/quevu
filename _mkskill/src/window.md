@@ -122,6 +122,8 @@ of the desktop it is on. What it does is the same, but for this:
   would be nowhere to bring it back from.
 - **The icon of the program, `Icon`, is set on Windows only.** Elsewhere
   the window has the one its system gives it.
+- **The closing mark of a tab, `Closable`, is drawn on Windows only.**
+  Elsewhere the option is accepted and the tab has no mark.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
@@ -428,6 +430,24 @@ start. Of two tabs that weigh the same, the one opened first goes first.
 A tab that says nothing weighs zero, so a negative weight sends a tab
 after all of those. A tab opened later takes its place among the ones
 already there.
+
+The user cannot close a tab: only the application can. A tab opened with
+`Closable` carries a mark on the tab itself, an x after its name, to ask
+for it:
+
+```go
+var tab *qui.ControlTab
+tab = w.OpenControls("Report", qui.Closable(func() {
+	if saved() {
+		tab.Close()
+	}
+}))
+```
+
+Pressing the mark closes nothing and does not bring the tab to the front:
+it runs the function, on a goroutine of its own, and the application
+closes the tab or leaves it. It is said when the tab is opened, for any
+kind of tab, and stays as it was said. Windows only so far.
 
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds

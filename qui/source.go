@@ -56,6 +56,7 @@ func (w *Window) OpenSource(src qkernel.Source, opts ...TabOption) *SourceTab {
 	t.id = uiConsoleAdd(cfg.name, int32(cfg.weight))
 	w.mu.Lock()
 	w.sources[t.id] = t
+	w.closable(t.id, &cfg)
 	w.mu.Unlock()
 
 	w.wg.Add(3)
@@ -95,6 +96,7 @@ func (t *SourceTab) stop() {
 	t.once.Do(func() {
 		t.w.mu.Lock()
 		delete(t.w.sources, t.id)
+		delete(t.w.closes, t.id)
 		t.w.mu.Unlock()
 		close(t.done)
 		t.feed.Close()

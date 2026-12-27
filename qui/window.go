@@ -32,6 +32,7 @@ type Window struct {
 	format   func([]qkernel.WriterStats) string
 	budget   int
 	hosts    map[uint32]*HostTab
+	closes   map[uint32]func() // what a tab with a closing mark does when it is pressed
 	calls    map[uint32]chan bool
 	ended    bool // nothing runs on the window any more
 
@@ -54,6 +55,7 @@ func NewWindow(title string) *Window {
 		stats:    time.Second,
 		format:   formatStats,
 		hosts:    make(map[uint32]*HostTab),
+		closes:   make(map[uint32]func()),
 		calls:    make(map[uint32]chan bool),
 		done:     make(chan struct{}),
 		over:     make(chan struct{}),
@@ -316,6 +318,13 @@ func (w *Window) events() {
 			if fn != nil {
 				go fn()
 			}
+		case evTabClose:
+			w.mu.Lock()
+			fn := w.closes[ev.id]
+			w.mu.Unlock()
+			if fn != nil {
+				go fn()
+			}
 		case evGuest:
 			w.guestSent(ev)
 		case evHostEnd:
@@ -346,6 +355,17 @@ type TabOption func(*tabConfig)
 type tabConfig struct {
 	name   string
 	weight int
+	closed func()
+}
+
+// closable gives the tab just opened its closing mark, if it asked for
+// one. The caller holds w.mu.
+func (w *Window) closable(tab uint32, cfg *tabConfig) {
+	if cfg.closed == nil || tab == 0 {
+		return
+	}
+	w.closes[tab] = cfg.closed
+	uiTabClosable(tab)
 }
 
 // Weight says where a tab goes in the row: the heavier, the nearer the
@@ -354,6 +374,18 @@ type tabConfig struct {
 // a tab after all of those.
 func Weight(weight int) TabOption {
 	return func(c *tabConfig) { c.weight = weight }
+}
+
+// Closable gives the tab a mark of its own, on the tab itself, to ask for
+// it to be closed. Pressing it closes nothing: it runs fn, on a goroutine
+// of its own, and the application decides; to close the tab it calls its
+// Close. A tab opened without it has no such mark. It is said when the tab
+// is opened and cannot be changed afterwards.
+//
+// Only the window of Windows shows the mark so far: on the other systems
+// the option is accepted and does nothing.
+func Closable(fn func()) TabOption {
+	return func(c *tabConfig) { c.closed = fn }
 }
 
 // Named gives a source tab a name other than the name of its source.
@@ -431,6 +463,7 @@ func (w *Window) OpenControls(name string, opts ...TabOption) *ControlTab {
 	t := &ControlTab{w: w, id: uiControlsAdd(cfg.name, int32(cfg.weight))}
 	w.mu.Lock()
 	w.tabs[t.id] = t
+	w.closable(t.id, &cfg)
 	w.mu.Unlock()
 	return t
 }
@@ -470,6 +503,7 @@ func (t *ControlTab) Select() { uiTabSelect(t.id) }
 func (t *ControlTab) Close() {
 	t.w.mu.Lock()
 	delete(t.w.tabs, t.id)
+	delete(t.w.closes, t.id)
 	for id, c := range t.w.controls {
 		if c.tab == t {
 			delete(t.w.controls, id)

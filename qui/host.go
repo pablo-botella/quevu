@@ -75,6 +75,7 @@ func (w *Window) OpenHost(name string, guest unsafe.Pointer, opts ...TabOption) 
 		return t
 	}
 	w.hosts[t.id] = t
+	w.closable(t.id, &cfg)
 	return t
 }
 
@@ -252,6 +253,7 @@ func (w *Window) hostEnded(ev uiEvent) {
 	w.mu.Lock()
 	t := w.hosts[ev.id]
 	delete(w.hosts, ev.id)
+	delete(w.closes, ev.id)
 	w.mu.Unlock()
 	if t == nil {
 		return
