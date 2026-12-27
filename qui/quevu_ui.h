@@ -143,7 +143,7 @@ extern "C" {
                                     /* bytes: what its guest sent                  */
 #define QUEVU_EV_TAB_CLOSE      15u /* id: tab; the user asked to close it         */
 #define QUEVU_EV_TAB_FRONT      16u /* id: the tab now in front, whoever brought   */
-                                    /* it; 0: none. Windows only so far            */
+                                    /* it; 0: none                                 */
 
 /* A chunk of output: one line of a console. */
 typedef struct quevu_ui_chunk {
@@ -241,8 +241,7 @@ void quevu_ui_tab_title(uint32_t tab, const char *title);
 /*
  * Gives a tab a mark of its own to ask for it to be closed. Pressing it
  * closes nothing: it sends QUEVU_EV_TAB_CLOSE, and the host does what it
- * sees fit. It is said once, right after opening the tab, and stays. Only
- * the window of Windows draws it so far; the others ignore it.
+ * sees fit. It is said once, right after opening the tab, and stays.
  */
 void quevu_ui_tab_closable(uint32_t tab);
 

@@ -176,6 +176,9 @@ static void tell_size(host *g)
     qv_java_check("quevu: a guest, in resize");
 }
 
+/* The tab the host was last told is in front. */
+static uint32_t front_told;
+
 /* Every guest knows whether its tab is the one in front. */
 static void tell_front(void)
 {
@@ -432,6 +435,7 @@ void qv_host_over(void)
         jobs = next;
     }
     front = 0;
+    front_told = 0;
     front_wait = 0;
     closing = 0;
     tab_closes = 0;
@@ -452,6 +456,11 @@ static void n_front(JNIEnv *e, jclass cls, jint tab, jboolean chosen)
     if (chosen && (uint32_t)tab != front)
         front_wait = 0;
     front = (uint32_t)tab;
+    /* The host hears of every change of the tab in front, once. */
+    if (front != front_told) {
+        front_told = front;
+        qv_emit(QUEVU_EV_TAB_FRONT, front, 0, 0, 0);
+    }
     tell_front();
     if (chosen)
         give_keyboard();

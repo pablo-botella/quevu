@@ -122,10 +122,13 @@ of the desktop it is on. What it does is the same, but for this:
   would be nowhere to bring it back from.
 - **The icon of the program, `Icon`, is set on Windows only.** Elsewhere
   the window has the one its system gives it.
-- **The closing mark of a tab, `Closable`, is drawn on Windows only.**
-  Elsewhere the option is accepted and the tab has no mark.
-- **Which tab is in front, `IsFront` and `OnFront`, is told on Windows
-  only.** Elsewhere `IsFront` is always false and `OnFront` never runs.
+- **The closing mark of a tab, `Closable`,** is drawn as each system draws
+  its tabs. On Windows and Linux it is a small button after the name. On
+  macOS the system leaves no place for a button in a tab: the mark is the
+  end of the name, and it is told when the pointer goes down on it, not
+  when it is let go. On Android it is a button of its own after the name,
+  and a tab alone, which otherwise has no row of tabs, has one if it
+  carries the mark.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
@@ -449,7 +452,7 @@ tab = w.OpenControls("Report", qui.Closable(func() {
 Pressing the mark closes nothing and does not bring the tab to the front:
 it runs the function, on a goroutine of its own, and the application
 closes the tab or leaves it. It is said when the tab is opened, for any
-kind of tab, and stays as it was said. Windows only so far.
+kind of tab, and stays as it was said.
 
 The application can ask which tab is in front, and hear when another
 comes there:
@@ -475,7 +478,7 @@ runs. After `Select` it is true once the window has done it, not at once.
 `OnFront` runs its function, on a goroutine of its own, every time the
 tab in front changes: the user chose another, `Select` brought it, or the
 one in front was closed. It is given the tab that is in front now, or
-zero if none is left. Windows only so far.
+zero if none is left.
 
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds

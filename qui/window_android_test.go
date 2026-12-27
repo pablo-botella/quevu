@@ -39,6 +39,22 @@ func inOrder(t *testing.T, w *Window, texts ...string) {
 	t.Fatalf("not %q in a row. On the screen:%s", texts, on)
 }
 
+// told waits to be told that a tab is in front, whatever was told before.
+func told(t *testing.T, fronts <-chan TabID, want TabID) {
+	t.Helper()
+	late := time.After(10 * time.Second)
+	for {
+		select {
+		case front := <-fronts:
+			if front == want {
+				return
+			}
+		case <-late:
+			t.Fatalf("nobody was told that tab %d is in front", want)
+		}
+	}
+}
+
 // place says where something is: left, top, width and height.
 func place(t *testing.T, w *Window, text string) (p [4]int) {
 	t.Helper()
@@ -59,7 +75,7 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	// Opened before the window exists, and not in the order of the row.
 	src, write := newLog(t)
 	write(1, 10)
-	w.OpenSource(src, Weight(10))
+	logTab := w.OpenSource(src, Weight(10))
 	services := w.OpenControls("Services", Weight(100))
 	web := services.Add("Web server")
 	web.Set(State{Color: Green, Text: "listening on port 8443"})
@@ -179,6 +195,37 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	debug.Close()
 	inOrder(t, w, "Services", "log [sel]")
 	sees(t, w, "!Jobs", "!Renamed", "!debug •")
+
+	// A tab may carry a mark to ask for it to be closed. Pressing it only
+	// tells the application: the tab neither goes nor comes to the front.
+	fronts := make(chan TabID, 64)
+	w.OnFront(func(front TabID) {
+		select {
+		case fronts <- front:
+		default:
+		}
+	})
+	temp := w.OpenControls("Temp", Weight(-5), Closable(say("temp close")))
+	inOrder(t, w, "Services", "log [sel]", "Temp", "×")
+	hand(t, w, testguest.Press("×"))
+	expect(t, said, "temp close")
+	inOrder(t, w, "Services", "log [sel]", "Temp", "×")
+	// The application is told which tab the user brings to the front, and
+	// which one comes when that one is closed.
+	hand(t, w, testguest.Press("Temp"))
+	told(t, fronts, temp.ID())
+	inOrder(t, w, "Services", "log", "Temp [sel]", "×")
+	if !temp.IsFront() || logTab.IsFront() {
+		t.Fatal("the tab in front does not say it is")
+	}
+	services.Select()
+	told(t, fronts, services.ID())
+	temp.Select()
+	told(t, fronts, temp.ID())
+	temp.Close()
+	told(t, fronts, logTab.ID())
+	inOrder(t, w, "Services", "log [sel]")
+	sees(t, w, "!Temp", "!×")
 
 	// A verb with a box is a button like any other: it is only told, and
 	// its mark is the application's to move.

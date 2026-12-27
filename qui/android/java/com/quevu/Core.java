@@ -89,6 +89,8 @@ final class Core {
         String title;
         String note = "";
         boolean unseen;
+        // It carries a mark to ask for it to be closed.
+        boolean closable;
         // A console: the time of each line, and what is asked of it.
         boolean time;
         boolean searching, rangeOpen;
@@ -220,6 +222,7 @@ final class Core {
     static native int history(int tab);
     static native void controlVerb(int control, int verb);
     static native void tabVerb(int tab, int verb);
+    static native void tabClose(int tab);
     static native void menu(int item);
     // In qv_host_android.c.
     private static native void jobs();
@@ -337,6 +340,14 @@ final class Core {
         Tab t = find(id);
         if (t != null) {
             t.title = name;
+            changed();
+        }
+    }
+
+    static void tabClosable(int id) {
+        Tab t = find(id);
+        if (t != null && !t.closable) {
+            t.closable = true;
             changed();
         }
     }

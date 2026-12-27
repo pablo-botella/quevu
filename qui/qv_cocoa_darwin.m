@@ -50,6 +50,8 @@
 #define GLYPH_MENU @"☰"
 /* The mark of a tab with output nobody has looked at. */
 #define UNSEEN @" •"
+/* The closing mark of a tab: the end of its name. */
+#define X_MARK @"  ×"
 
 /*
  * What can be asked of a source tab. Its buttons, the entries of its
@@ -1173,6 +1175,7 @@ typedef struct tab {
     NSTabViewItem *item;
     NSString      *note;   /* what the host has to say in the status strip  */
     int            unseen; /* output arrived while another tab was in front */
+    int            closable; /* it carries a mark to ask for it to be closed */
     int            is_source;
     source         s;
     controls       c;
@@ -1194,6 +1197,7 @@ typedef struct menu_item {
     size_t     ntabs, tabs_cap;
     uint32_t   front; /* the tab in front, by its identifier; 0: none */
     uint32_t   front_wait; /* asked to the front before its guest was in */
+    uint32_t   front_told; /* the tab the host was last told is in front */
     NSString  *texts[QV_TEXT_COUNT];
     menu_item *items;
     size_t     nitems, items_cap;
@@ -1210,10 +1214,52 @@ typedef struct menu_item {
 - (void)layoutTab:(uint32_t)id;
 - (void)tabRemove:(uint32_t)id;
 - (void)showCurrent;
+- (BOOL)hasMark:(NSTabViewItem *)item;
+- (CGFloat)markReach;
+- (void)markPressed:(NSTabViewItem *)item;
 - (void)quit;
 - (void)refreshStrip:(int)i;
 - (void)sourceCommand:(int)i what:(int)id;
 - (int)drain:(int)starting;
+@end
+
+/*
+ * The row of tabs, which also hears a press on the closing mark of a tab.
+ * The system draws the tabs and leaves no place for a button in one: the
+ * mark is the end of the name of the tab, and a press on the last stretch
+ * of a tab that has one is a press on the mark. It is not a press on the
+ * tab, so it does not bring the tab to the front.
+ */
+@interface QVTabs : NSTabView {
+  @public
+    QVController *owner;
+}
+@end
+
+@implementation QVTabs
+- (void)mouseDown:(NSEvent *)event
+{
+    NSPoint        p = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSTabViewItem *item = [self tabViewItemAtPoint:p];
+
+    if (item && [owner hasMark:item]) {
+        /* Where the tab ends: the last point to the right that is its own. */
+        CGFloat right = p.x, reach = [owner markReach];
+        NSPoint q = p;
+        int     k;
+        for (k = 0; k < 600; k++) {
+            q.x = right + 1;
+            if ([self tabViewItemAtPoint:q] != item)
+                break;
+            right = q.x;
+        }
+        if (right - p.x <= reach) {
+            [owner markPressed:item];
+            return;
+        }
+    }
+    [super mouseDown:event];
+}
 @end
 
 /* What a tab holds: its content on top and its bar under it. */
@@ -1557,7 +1603,37 @@ static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
 - (void)retitle:(size_t)i
 {
     const tab *t = &tabs[i];
-    [t->item setLabel:t->unseen ? [t->title stringByAppendingString:UNSEEN] : t->title];
+    NSString  *label = t->unseen ? [t->title stringByAppendingString:UNSEEN] : t->title;
+    [t->item setLabel:t->closable ? [label stringByAppendingString:X_MARK] : label];
+}
+
+/* Whether the tab of an item of the row carries a closing mark. */
+- (BOOL)hasMark:(NSTabViewItem *)item
+{
+    size_t i;
+    for (i = 0; i < ntabs; i++)
+        if (tabs[i].item == item)
+            return tabs[i].closable != 0;
+    return NO;
+}
+
+/* How far from the end of a tab a press still falls on its mark. */
+- (CGFloat)markReach
+{
+    NSDictionary *attrs = [NSDictionary dictionaryWithObject:[tabs_ctl font] forKey:NSFontAttributeName];
+    /* The mark itself, and the margin the system leaves after the name. */
+    return [@" ×" sizeWithAttributes:attrs].width + 14;
+}
+
+/* The closing mark of a tab was pressed: the host is told, and decides. */
+- (void)markPressed:(NSTabViewItem *)item
+{
+    size_t i;
+    for (i = 0; i < ntabs; i++)
+        if (tabs[i].item == item) {
+            qv_emit(QUEVU_EV_TAB_CLOSE, tabs[i].id, 0, 0, 0);
+            return;
+        }
 }
 
 /* Makes the row of tabs agree with which tab is in front. */
@@ -1654,6 +1730,11 @@ static void guest_emits(void *p, uint32_t op, const void *data, uint32_t len)
 - (void)showCurrent
 {
     int cur = [self current];
+    /* The host hears of every change of the tab in front, once. */
+    if (front != front_told) {
+        front_told = front;
+        qv_emit(QUEVU_EV_TAB_FRONT, front, 0, 0, 0);
+    }
     [self showGuests];
     if (cur < 0)
         return;
@@ -2484,6 +2565,12 @@ static int64_t picked(NSTextField *box)
     case QV_CONTROLS_ADD:
         [self addControls:c->id title:take_text(c) weight:c->weight];
         break;
+    case QV_TAB_CLOSABLE:
+        if ((i = [self tabIndex:c->id]) >= 0 && !tabs[i].closable) {
+            tabs[i].closable = 1;
+            [self retitle:(size_t)i];
+        }
+        break;
     case QV_TAB_TITLE:
         if ((i = [self tabIndex:c->id]) >= 0) {
             sset(&tabs[i].title, take_text(c));
@@ -2788,7 +2875,8 @@ static int64_t picked(NSTextField *box)
      * The window starts with the row of tabs and nothing in it: no tab,
      * no menu. Both are the host's to add.
      */
-    tabs_ctl = [[NSTabView alloc] initWithFrame:NSInsetRect(frame, 8, 8)];
+    tabs_ctl = [[QVTabs alloc] initWithFrame:NSInsetRect(frame, 8, 8)];
+    ((QVTabs *)tabs_ctl)->owner = self;
     [tabs_ctl setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [tabs_ctl setDelegate:self];
     [tabs_ctl setHidden:YES];

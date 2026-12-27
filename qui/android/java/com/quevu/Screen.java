@@ -334,19 +334,29 @@ public final class Screen extends Activity {
 
     /**
      * The row of tabs. The buttons are used again, as they come: one may have
-     * a finger on it. One tab alone needs no row.
+     * a finger on it. One tab alone needs no row, unless it carries a mark
+     * to ask for it to be closed. The mark is a button of its own after the
+     * name of the tab: pressing it does not choose the tab.
      */
     void showTabs() {
         int accent = themed(android.R.attr.colorAccent);
         int plain = themed(android.R.attr.textColorSecondary);
-        bar.setVisibility(Core.tabs.size() > 1 ? View.VISIBLE : View.GONE);
+        boolean marks = false;
+        for (Core.Tab t : Core.tabs)
+            marks |= t.closable;
+        bar.setVisibility(Core.tabs.size() > 1 || marks ? View.VISIBLE : View.GONE);
         while (row.getChildCount() > Core.tabs.size())
             row.removeViewAt(row.getChildCount() - 1);
         for (int i = 0; i < Core.tabs.size(); i++) {
             Core.Tab t = Core.tabs.get(i);
-            Button b = (Button) row.getChildAt(i);
-            if (b == null)
-                row.addView(b = tabButton(), new LinearLayout.LayoutParams(-2, dp(44)));
+            LinearLayout cell = (LinearLayout) row.getChildAt(i);
+            if (cell == null)
+                row.addView(cell = tabCell(), new LinearLayout.LayoutParams(-2, dp(44)));
+            Button b = (Button) cell.getChildAt(0);
+            Button x = (Button) cell.getChildAt(1);
+            x.setVisibility(t.closable ? View.VISIBLE : View.GONE);
+            x.setTextColor(plain);
+            x.setTag(t.id);
             boolean front = t.id == Core.front;
             String words = t.unseen ? t.title + " •" : t.title;
             if (!words.contentEquals(b.getText()))
@@ -357,9 +367,27 @@ public final class Screen extends Activity {
             boolean came = front && (b.getTag() == null || shownFront != t.id);
             b.setTag(t.id);
             if (came)
-                bringInSight(b);
+                bringInSight(cell);
         }
         shownFront = Core.front;
+    }
+
+    /** What the row holds for a tab: its name, and its closing mark. */
+    private LinearLayout tabCell() {
+        LinearLayout cell = new LinearLayout(this);
+        cell.addView(tabButton(), new LinearLayout.LayoutParams(-2, -1));
+        Button x = flat("\u00d7");
+        x.setPadding(0, 0, 0, 0);
+        x.setMinWidth(0);
+        x.setMinimumWidth(0);
+        x.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Core.tabClose((int) v.getTag());
+            }
+        });
+        cell.addView(x, new LinearLayout.LayoutParams(dp(40), -1));
+        return cell;
     }
 
     private Button tabButton() {
@@ -374,7 +402,7 @@ public final class Screen extends Activity {
         return b;
     }
 
-    private void bringInSight(final Button b) {
+    private void bringInSight(final View b) {
         bar.post(new Runnable() {
             @Override
             public void run() {

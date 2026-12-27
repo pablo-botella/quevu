@@ -94,9 +94,6 @@ type TabID uint32
 // the user chose it, because Select brought it, or because the one in
 // front was closed. fn runs on a goroutine of its own every time, with
 // the tab that is in front now, or zero if none is left.
-//
-// Only the window of Windows tells so far: on the other systems fn never
-// runs and IsFront is always false.
 func (w *Window) OnFront(fn func(front TabID)) {
 	w.mu.Lock()
 	w.onFront = fn
@@ -417,8 +414,9 @@ func Weight(weight int) TabOption {
 // Close. A tab opened without it has no such mark. It is said when the tab
 // is opened and cannot be changed afterwards.
 //
-// Only the window of Windows shows the mark so far: on the other systems
-// the option is accepted and does nothing.
+// The mark is drawn as each system draws its tabs: after the name of the
+// tab, on the tab itself. On Android a tab alone has no row of tabs,
+// unless it carries the mark.
 func Closable(fn func()) TabOption {
 	return func(c *tabConfig) { c.closed = fn }
 }
@@ -540,8 +538,7 @@ func (t *ControlTab) ID() TabID { return TabID(t.id) }
 // IsFront reports whether the tab is the one in front, as the window last
 // said. What the user did before choosing an entry of a menu or pressing
 // a button is already counted when the function of that entry runs. After
-// Select it is true once the window has done it, not at once. Windows
-// only so far: elsewhere it is always false.
+// Select it is true once the window has done it, not at once.
 func (t *ControlTab) IsFront() bool { return t.w.isFront(t.id) }
 
 // Close closes the tab, with every control on it.

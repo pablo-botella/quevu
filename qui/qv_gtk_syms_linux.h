@@ -12,6 +12,7 @@
     X(cairo_stroke) \
     X(g_idle_add) \
     X(g_object_get_data) \
+    X(g_object_ref) \
     X(g_object_ref_sink) \
     X(g_object_set_data) \
     X(g_object_unref) \
@@ -25,6 +26,7 @@
     X(gtk_box_pack_start) \
     X(gtk_button_new_with_label) \
     X(gtk_button_set_label) \
+    X(gtk_button_set_relief) \
     X(gtk_check_menu_item_new_with_mnemonic) \
     X(gtk_check_menu_item_set_active) \
     X(gtk_clipboard_get) \
@@ -63,6 +65,7 @@
     X(gtk_notebook_remove_page) \
     X(gtk_notebook_set_current_page) \
     X(gtk_notebook_set_scrollable) \
+    X(gtk_notebook_set_tab_label) \
     X(gtk_scrollbar_new) \
     X(gtk_scrolled_window_new) \
     X(gtk_scrolled_window_set_policy) \

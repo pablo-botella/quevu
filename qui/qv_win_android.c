@@ -62,6 +62,7 @@ typedef struct console {
 JNIEnv          *qv_env;
 jclass           qv_core;
 static jclass    jstring_class;
+static jmethodID j_tab_closable;
 static jmethodID j_open, j_close, j_console_add, j_tab_title, j_tab_remove, j_tab_note, j_text, j_refresh, j_over,
     j_show, j_time, j_controls_add, j_tab_verbs, j_control_add, j_control_state, j_control_remove, j_menu_add,
     j_menu_set, j_menu_remove;
@@ -244,6 +245,9 @@ static int apply(qv_cmd *c)
         break;
     case QV_TAB_TITLE:
         (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_title, (jint)c->id, qv_java_text(c->text));
+        break;
+    case QV_TAB_CLOSABLE:
+        (*qv_env)->CallStaticVoidMethod(qv_env, qv_core, j_tab_closable, (jint)c->id);
         break;
     case QV_TAB_SELECT:
         /* The guests know whether it can come now. */
@@ -505,6 +509,7 @@ static void n_start(JNIEnv *e, jclass cls, jobject app, jstring files, jstring c
     j_console_add = qv_java_method("consoleAdd", "(ILjava/lang/String;I)V");
     j_tab_title = qv_java_method("tabTitle", "(ILjava/lang/String;)V");
     j_tab_remove = qv_java_method("tabRemove", "(I)V");
+    j_tab_closable = qv_java_method("tabClosable", "(I)V");
     j_tab_note = qv_java_method("tabNote", "(ILjava/lang/String;)V");
     j_text = qv_java_method("text", "(ILjava/lang/String;)V");
     j_refresh = qv_java_method("refresh", "(II)V");
@@ -755,6 +760,14 @@ static void n_tab_verb(JNIEnv *e, jclass cls, jint tab, jint verb)
         qv_emit(QUEVU_EV_TAB_VERB, (uint32_t)tab, (uint32_t)verb, 0, 0);
 }
 
+/* The closing mark of a tab was pressed: the host is told, and decides. */
+static void n_tab_close(JNIEnv *e, jclass cls, jint tab)
+{
+    (void)e, (void)cls;
+    if (up)
+        qv_emit(QUEVU_EV_TAB_CLOSE, (uint32_t)tab, 0, 0, 0);
+}
+
 static void n_menu(JNIEnv *e, jclass cls, jint item)
 {
     (void)e, (void)cls;
@@ -786,6 +799,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
         {"time", "(II)J", (void *)n_time},
         {"controlVerb", "(II)V", (void *)n_control_verb},
         {"tabVerb", "(II)V", (void *)n_tab_verb},
+        {"tabClose", "(I)V", (void *)n_tab_close},
         {"menu", "(I)V", (void *)n_menu},
     };
     JNIEnv *e;
