@@ -81,6 +81,9 @@ func (t *SourceTab) Rename(name string) { uiTabTitle(t.id, name) }
 // Select brings the tab to the front.
 func (t *SourceTab) Select() { uiTabSelect(t.id) }
 
+// ID is what tells this tab from every other of the window.
+func (t *SourceTab) ID() TabID { return TabID(t.id) }
+
 // IsFront reports whether the tab is the one in front, as ControlTab.IsFront
 // says.
 func (t *SourceTab) IsFront() bool { return t.w.isFront(t.id) }

@@ -1285,20 +1285,27 @@ The application can ask which tab is in front, and hear when another
 comes there:
 
 ```go
-save := w.Menu("Project").Add("Save", func() {
-	if report.IsFront() {
-		saveReport()
-	}
+projects := map[qui.TabID]*project{}
+projects[tab.ID()] = p
+
+var current *project
+save := w.Menu("Project").Add("Save", func() { saveProject(current) })
+w.OnFront(func(front qui.TabID) {
+	current = projects[front] // nil: what is in front is not a project
+	save.SetDisabled(current == nil)
 })
-w.OnFront(func() { save.SetDisabled(!report.IsFront()) })
 ```
+
+Every tab has an `ID` of its own, a `qui.TabID`, which can be compared
+and used as the key of a map; zero is no tab.
 
 `IsFront` is what the window last said: what the user did before choosing
 an entry of a menu is already counted when the function of that entry
 runs. After `Select` it is true once the window has done it, not at once.
 `OnFront` runs its function, on a goroutine of its own, every time the
 tab in front changes: the user chose another, `Select` brought it, or the
-one in front was closed. Windows only so far.
+one in front was closed. It is given the tab that is in front now, or
+zero if none is left. Windows only so far.
 
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds

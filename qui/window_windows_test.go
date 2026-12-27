@@ -124,10 +124,10 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	w.Icon(testIcon(16, 32))
 
 	// Told every time another tab comes to the front.
-	fronts := make(chan struct{}, 64)
-	w.OnFront(func() {
+	fronts := make(chan TabID, 64)
+	w.OnFront(func(front TabID) {
 		select {
-		case fronts <- struct{}{}:
+		case fronts <- front:
 		default:
 		}
 	})
@@ -254,7 +254,10 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	pressTab(top, 2, false)
 	waitFront(t, top, 2)
 	select {
-	case <-fronts:
+	case front := <-fronts:
+		if front != temp.ID() || front == logTab.ID() || front == 0 {
+			t.Fatalf("told that tab %d is in front, want %d", front, temp.ID())
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("another tab came to the front and nobody was told")
 	}

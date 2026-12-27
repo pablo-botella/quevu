@@ -89,6 +89,10 @@ func (t *HostTab) Rename(name string) { uiTabTitle(t.id, name) }
 // front.
 func (t *HostTab) Select() { uiTabSelect(t.id) }
 
+// ID is what tells this tab from every other of the window. It is zero
+// if the tab could not be opened.
+func (t *HostTab) ID() TabID { return TabID(t.id) }
+
 // IsFront reports whether the tab is the one in front, as ControlTab.IsFront
 // says.
 func (t *HostTab) IsFront() bool { return t.w.isFront(t.id) }

@@ -34,7 +34,7 @@ type Window struct {
 	hosts    map[uint32]*HostTab
 	closes   map[uint32]func() // what a tab with a closing mark does when it is pressed
 	front    uint32            // the tab in front, as the window last said; 0: none
-	onFront  func()
+	onFront  func(TabID)
 	calls    map[uint32]chan bool
 	ended    bool // nothing runs on the window any more
 
@@ -85,14 +85,19 @@ func (w *Window) OnReady(fn func()) {
 	w.mu.Unlock()
 }
 
+// TabID tells one tab of the window from another: every tab has its own,
+// which it gives with ID, and no two are ever the same. Zero is no tab.
+// It can be compared and used as the key of a map.
+type TabID uint32
+
 // OnFront sets what happens when another tab comes to the front: because
 // the user chose it, because Select brought it, or because the one in
-// front was closed. fn runs on a goroutine of its own every time; IsFront
-// of each tab says which one it is now.
+// front was closed. fn runs on a goroutine of its own every time, with
+// the tab that is in front now, or zero if none is left.
 //
 // Only the window of Windows tells so far: on the other systems fn never
 // runs and IsFront is always false.
-func (w *Window) OnFront(fn func()) {
+func (w *Window) OnFront(fn func(front TabID)) {
 	w.mu.Lock()
 	w.onFront = fn
 	w.mu.Unlock()
@@ -346,7 +351,7 @@ func (w *Window) events() {
 			fn := w.onFront
 			w.mu.Unlock()
 			if fn != nil {
-				go fn()
+				go fn(TabID(ev.id))
 			}
 		case evTabClose:
 			w.mu.Lock()
@@ -528,6 +533,9 @@ func (t *ControlTab) Rename(name string) { uiTabTitle(t.id, name) }
 
 // Select brings the tab to the front.
 func (t *ControlTab) Select() { uiTabSelect(t.id) }
+
+// ID is what tells this tab from every other of the window.
+func (t *ControlTab) ID() TabID { return TabID(t.id) }
 
 // IsFront reports whether the tab is the one in front, as the window last
 // said. What the user did before choosing an entry of a menu or pressing
