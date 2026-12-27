@@ -164,6 +164,7 @@ typedef struct app {
     size_t    ntabs, tabs_cap;
     uint32_t  front; /* the tab in front, by its identifier; 0: none */
     uint32_t  front_wait; /* asked to the front before its guest was in */
+    uint32_t  front_told; /* the tab the host was last told is in front */
     uint32_t  x_hot;      /* the tab whose closing mark the pointer is on */
     uint32_t  x_down;     /* the one whose mark is being pressed          */
     WCHAR    *texts[QV_TEXT_COUNT];
@@ -686,6 +687,11 @@ static void show_current(app *a)
     }
     if (cur >= 0)
         refresh_strip(a, cur);
+    /* The host hears of every change of the tab in front, once. */
+    if (a->front != a->front_told) {
+        a->front_told = a->front;
+        qv_emit(QUEVU_EV_TAB_FRONT, a->front, 0, 0, 0);
+    }
 }
 
 /* Hands the keyboard to the guest in front, if that is what is there. */

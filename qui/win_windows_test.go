@@ -220,6 +220,18 @@ func waitFront(t *testing.T, top uintptr, want int) {
 	t.Fatalf("the tab in front is %d, want %d", front, want)
 }
 
+// isFront waits for a tab to say whether it is in front as wanted.
+func isFront(t *testing.T, is func() bool, want bool) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if is() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the tab says it is in front: %v, want %v", !want, want)
+}
+
 // waitTabs waits for the row of tabs to read as given.
 func waitTabs(t *testing.T, top uintptr, want ...string) {
 	t.Helper()

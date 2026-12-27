@@ -123,6 +123,14 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	// The icon of the program, given before there is a window.
 	w.Icon(testIcon(16, 32))
 
+	// Told every time another tab comes to the front.
+	fronts := make(chan struct{}, 64)
+	w.OnFront(func() {
+		select {
+		case fronts <- struct{}{}:
+		default:
+		}
+	})
 	w.OnClose(say("close"))
 	w.OnReady(say("ready"))
 
@@ -236,8 +244,28 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	expect(t, said, "temp close")
 	waitTabs(t, top, "Services", "log", "Temp")
 	waitFront(t, top, 1)
+	// The application knows which tab is in front, and hears when the
+	// user brings another.
+	isFront(t, logTab.IsFront, true)
+	isFront(t, temp.IsFront, false)
+	for len(fronts) > 0 {
+		<-fronts
+	}
 	pressTab(top, 2, false)
 	waitFront(t, top, 2)
+	select {
+	case <-fronts:
+	case <-time.After(10 * time.Second):
+		t.Fatal("another tab came to the front and nobody was told")
+	}
+	isFront(t, temp.IsFront, true)
+	isFront(t, logTab.IsFront, false)
+	// So it does when the application brings one.
+	services.Select()
+	isFront(t, services.IsFront, true)
+	isFront(t, temp.IsFront, false)
+	temp.Select()
+	isFront(t, temp.IsFront, true)
 	// A tab without the mark says nothing where the mark would be.
 	pressTab(top, 0, true)
 	waitFront(t, top, 0)
@@ -251,6 +279,8 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	// The application closes it when it sees fit.
 	temp.Close()
 	waitTabs(t, top, "Services", "log")
+	isFront(t, logTab.IsFront, true)
+	isFront(t, temp.IsFront, false)
 
 	// The console of a source tab asked for its first page by itself and
 	// says, in the words it was given, that it follows.

@@ -81,6 +81,10 @@ func (t *SourceTab) Rename(name string) { uiTabTitle(t.id, name) }
 // Select brings the tab to the front.
 func (t *SourceTab) Select() { uiTabSelect(t.id) }
 
+// IsFront reports whether the tab is the one in front, as ControlTab.IsFront
+// says.
+func (t *SourceTab) IsFront() bool { return t.w.isFront(t.id) }
+
 // ShowTime shows, or stops showing, next to each line when it entered the
 // log. The user can change it too, from the menu of the tab.
 func (t *SourceTab) ShowTime(on bool) { uiConsoleTime(t.id, flag(on)) }

@@ -142,6 +142,8 @@ extern "C" {
 #define QUEVU_EV_GUEST          14u /* id: host tab; op, and data with its n       */
                                     /* bytes: what its guest sent                  */
 #define QUEVU_EV_TAB_CLOSE      15u /* id: tab; the user asked to close it         */
+#define QUEVU_EV_TAB_FRONT      16u /* id: the tab now in front, whoever brought   */
+                                    /* it; 0: none. Windows only so far            */
 
 /* A chunk of output: one line of a console. */
 typedef struct quevu_ui_chunk {

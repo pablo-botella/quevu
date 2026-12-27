@@ -33,6 +33,8 @@ type Window struct {
 	budget   int
 	hosts    map[uint32]*HostTab
 	closes   map[uint32]func() // what a tab with a closing mark does when it is pressed
+	front    uint32            // the tab in front, as the window last said; 0: none
+	onFront  func()
 	calls    map[uint32]chan bool
 	ended    bool // nothing runs on the window any more
 
@@ -81,6 +83,26 @@ func (w *Window) OnReady(fn func()) {
 	w.mu.Lock()
 	w.onReady = fn
 	w.mu.Unlock()
+}
+
+// OnFront sets what happens when another tab comes to the front: because
+// the user chose it, because Select brought it, or because the one in
+// front was closed. fn runs on a goroutine of its own every time; IsFront
+// of each tab says which one it is now.
+//
+// Only the window of Windows tells so far: on the other systems fn never
+// runs and IsFront is always false.
+func (w *Window) OnFront(fn func()) {
+	w.mu.Lock()
+	w.onFront = fn
+	w.mu.Unlock()
+}
+
+// isFront reports whether a tab is the one in front.
+func (w *Window) isFront(tab uint32) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return tab != 0 && w.front == tab
 }
 
 // OnClose sets what happens when the user asks to close the window. The
@@ -318,6 +340,14 @@ func (w *Window) events() {
 			if fn != nil {
 				go fn()
 			}
+		case evTabFront:
+			w.mu.Lock()
+			w.front = ev.id
+			fn := w.onFront
+			w.mu.Unlock()
+			if fn != nil {
+				go fn()
+			}
 		case evTabClose:
 			w.mu.Lock()
 			fn := w.closes[ev.id]
@@ -498,6 +528,13 @@ func (t *ControlTab) Rename(name string) { uiTabTitle(t.id, name) }
 
 // Select brings the tab to the front.
 func (t *ControlTab) Select() { uiTabSelect(t.id) }
+
+// IsFront reports whether the tab is the one in front, as the window last
+// said. What the user did before choosing an entry of a menu or pressing
+// a button is already counted when the function of that entry runs. After
+// Select it is true once the window has done it, not at once. Windows
+// only so far: elsewhere it is always false.
+func (t *ControlTab) IsFront() bool { return t.w.isFront(t.id) }
 
 // Close closes the tab, with every control on it.
 func (t *ControlTab) Close() {

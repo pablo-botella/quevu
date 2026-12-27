@@ -89,6 +89,10 @@ func (t *HostTab) Rename(name string) { uiTabTitle(t.id, name) }
 // front.
 func (t *HostTab) Select() { uiTabSelect(t.id) }
 
+// IsFront reports whether the tab is the one in front, as ControlTab.IsFront
+// says.
+func (t *HostTab) IsFront() bool { return t.w.isFront(t.id) }
+
 // Close closes the tab. It does not wait: Done tells when the guest is
 // gone. If something of the guest is running, the tab goes when it
 // returns.

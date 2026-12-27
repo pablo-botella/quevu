@@ -121,6 +121,7 @@ const (
 	evCallEnd        = 13
 	evGuest          = 14
 	evTabClose       = 15
+	evTabFront       = 16
 )
 
 // uiVerb is a verb on its way to the window.

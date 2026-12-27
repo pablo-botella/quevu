@@ -124,6 +124,8 @@ of the desktop it is on. What it does is the same, but for this:
   the window has the one its system gives it.
 - **The closing mark of a tab, `Closable`, is drawn on Windows only.**
   Elsewhere the option is accepted and the tab has no mark.
+- **Which tab is in front, `IsFront` and `OnFront`, is told on Windows
+  only.** Elsewhere `IsFront` is always false and `OnFront` never runs.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
@@ -448,6 +450,25 @@ Pressing the mark closes nothing and does not bring the tab to the front:
 it runs the function, on a goroutine of its own, and the application
 closes the tab or leaves it. It is said when the tab is opened, for any
 kind of tab, and stays as it was said. Windows only so far.
+
+The application can ask which tab is in front, and hear when another
+comes there:
+
+```go
+save := w.Menu("Project").Add("Save", func() {
+	if report.IsFront() {
+		saveReport()
+	}
+})
+w.OnFront(func() { save.SetDisabled(!report.IsFront()) })
+```
+
+`IsFront` is what the window last said: what the user did before choosing
+an entry of a menu is already counted when the function of that entry
+runs. After `Select` it is true once the window has done it, not at once.
+`OnFront` runs its function, on a goroutine of its own, every time the
+tab in front changes: the user chose another, `Select` brought it, or the
+one in front was closed. Windows only so far.
 
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds
