@@ -89,6 +89,8 @@ func uiTabTitle(tab uint32, title string) {
 	C.quevu_ui_tab_title(C.uint32_t(tab), t)
 }
 
+func uiTabClosable(tab uint32) { C.quevu_ui_tab_closable(C.uint32_t(tab)) }
+
 func uiTabSelect(tab uint32) { C.quevu_ui_tab_select(C.uint32_t(tab)) }
 
 func uiTabRemove(tab uint32) { C.quevu_ui_tab_remove(C.uint32_t(tab)) }

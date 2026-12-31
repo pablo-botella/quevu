@@ -32,6 +32,9 @@ type Window struct {
 	format   func([]qkernel.WriterStats) string
 	budget   int
 	hosts    map[uint32]*HostTab
+	closes   map[uint32]func() // what a tab with a closing mark does when it is pressed
+	front    uint32            // the tab in front, as the window last said; 0: none
+	onFront  func(TabID)
 	calls    map[uint32]chan bool
 	ended    bool // nothing runs on the window any more
 
@@ -54,6 +57,7 @@ func NewWindow(title string) *Window {
 		stats:    time.Second,
 		format:   formatStats,
 		hosts:    make(map[uint32]*HostTab),
+		closes:   make(map[uint32]func()),
 		calls:    make(map[uint32]chan bool),
 		done:     make(chan struct{}),
 		over:     make(chan struct{}),
@@ -79,6 +83,28 @@ func (w *Window) OnReady(fn func()) {
 	w.mu.Lock()
 	w.onReady = fn
 	w.mu.Unlock()
+}
+
+// TabID tells one tab of the window from another: every tab has its own,
+// which it gives with ID, and no two are ever the same. Zero is no tab.
+// It can be compared and used as the key of a map.
+type TabID uint32
+
+// OnFront sets what happens when another tab comes to the front: because
+// the user chose it, because Select brought it, or because the one in
+// front was closed. fn runs on a goroutine of its own every time, with
+// the tab that is in front now, or zero if none is left.
+func (w *Window) OnFront(fn func(front TabID)) {
+	w.mu.Lock()
+	w.onFront = fn
+	w.mu.Unlock()
+}
+
+// isFront reports whether a tab is the one in front.
+func (w *Window) isFront(tab uint32) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return tab != 0 && w.front == tab
 }
 
 // OnClose sets what happens when the user asks to close the window. The
@@ -316,6 +342,21 @@ func (w *Window) events() {
 			if fn != nil {
 				go fn()
 			}
+		case evTabFront:
+			w.mu.Lock()
+			w.front = ev.id
+			fn := w.onFront
+			w.mu.Unlock()
+			if fn != nil {
+				go fn(TabID(ev.id))
+			}
+		case evTabClose:
+			w.mu.Lock()
+			fn := w.closes[ev.id]
+			w.mu.Unlock()
+			if fn != nil {
+				go fn()
+			}
 		case evGuest:
 			w.guestSent(ev)
 		case evHostEnd:
@@ -346,6 +387,17 @@ type TabOption func(*tabConfig)
 type tabConfig struct {
 	name   string
 	weight int
+	closed func()
+}
+
+// closable gives the tab just opened its closing mark, if it asked for
+// one. The caller holds w.mu.
+func (w *Window) closable(tab uint32, cfg *tabConfig) {
+	if cfg.closed == nil || tab == 0 {
+		return
+	}
+	w.closes[tab] = cfg.closed
+	uiTabClosable(tab)
 }
 
 // Weight says where a tab goes in the row: the heavier, the nearer the
@@ -354,6 +406,19 @@ type tabConfig struct {
 // a tab after all of those.
 func Weight(weight int) TabOption {
 	return func(c *tabConfig) { c.weight = weight }
+}
+
+// Closable gives the tab a mark of its own, on the tab itself, to ask for
+// it to be closed. Pressing it closes nothing: it runs fn, on a goroutine
+// of its own, and the application decides; to close the tab it calls its
+// Close. A tab opened without it has no such mark. It is said when the tab
+// is opened and cannot be changed afterwards.
+//
+// The mark is drawn as each system draws its tabs: after the name of the
+// tab, on the tab itself. On Android a tab alone has no row of tabs,
+// unless it carries the mark.
+func Closable(fn func()) TabOption {
+	return func(c *tabConfig) { c.closed = fn }
 }
 
 // Named gives a source tab a name other than the name of its source.
@@ -431,6 +496,7 @@ func (w *Window) OpenControls(name string, opts ...TabOption) *ControlTab {
 	t := &ControlTab{w: w, id: uiControlsAdd(cfg.name, int32(cfg.weight))}
 	w.mu.Lock()
 	w.tabs[t.id] = t
+	w.closable(t.id, &cfg)
 	w.mu.Unlock()
 	return t
 }
@@ -466,10 +532,20 @@ func (t *ControlTab) Rename(name string) { uiTabTitle(t.id, name) }
 // Select brings the tab to the front.
 func (t *ControlTab) Select() { uiTabSelect(t.id) }
 
+// ID is what tells this tab from every other of the window.
+func (t *ControlTab) ID() TabID { return TabID(t.id) }
+
+// IsFront reports whether the tab is the one in front, as the window last
+// said. What the user did before choosing an entry of a menu or pressing
+// a button is already counted when the function of that entry runs. After
+// Select it is true once the window has done it, not at once.
+func (t *ControlTab) IsFront() bool { return t.w.isFront(t.id) }
+
 // Close closes the tab, with every control on it.
 func (t *ControlTab) Close() {
 	t.w.mu.Lock()
 	delete(t.w.tabs, t.id)
+	delete(t.w.closes, t.id)
 	for id, c := range t.w.controls {
 		if c.tab == t {
 			delete(t.w.controls, id)

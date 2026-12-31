@@ -123,6 +123,14 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	// The icon of the program, given before there is a window.
 	w.Icon(testIcon(16, 32))
 
+	// Told every time another tab comes to the front.
+	fronts := make(chan TabID, 64)
+	w.OnFront(func(front TabID) {
+		select {
+		case fronts <- front:
+		default:
+		}
+	})
 	w.OnClose(say("close"))
 	w.OnReady(say("ready"))
 
@@ -224,6 +232,58 @@ func TestTheWindowIsWhatTheApplicationSays(t *testing.T) {
 	plain.Close()
 	debug.Close()
 	waitTabs(t, top, "Services", "log")
+
+	// A tab may carry a mark to ask for it to be closed. Pressing it only
+	// tells the application: the tab neither goes nor comes to the front.
+	// Pressing its name is what it always was.
+	temp := w.OpenControls("Temp", Weight(-5), Closable(say("temp close")))
+	waitTabs(t, top, "Services", "log", "Temp")
+	shot(top, "3b-closable")
+	waitFront(t, top, 1)
+	pressTab(top, 2, true)
+	expect(t, said, "temp close")
+	waitTabs(t, top, "Services", "log", "Temp")
+	waitFront(t, top, 1)
+	// The application knows which tab is in front, and hears when the
+	// user brings another.
+	isFront(t, logTab.IsFront, true)
+	isFront(t, temp.IsFront, false)
+	for len(fronts) > 0 {
+		<-fronts
+	}
+	pressTab(top, 2, false)
+	waitFront(t, top, 2)
+	select {
+	case front := <-fronts:
+		if front != temp.ID() || front == logTab.ID() || front == 0 {
+			t.Fatalf("told that tab %d is in front, want %d", front, temp.ID())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("another tab came to the front and nobody was told")
+	}
+	isFront(t, temp.IsFront, true)
+	isFront(t, logTab.IsFront, false)
+	// So it does when the application brings one.
+	services.Select()
+	isFront(t, services.IsFront, true)
+	isFront(t, temp.IsFront, false)
+	temp.Select()
+	isFront(t, temp.IsFront, true)
+	// A tab without the mark says nothing where the mark would be.
+	pressTab(top, 0, true)
+	waitFront(t, top, 0)
+	pressTab(top, 1, false)
+	waitFront(t, top, 1)
+	select {
+	case s := <-said:
+		t.Fatalf("nothing was asked, and %q was heard", s)
+	case <-time.After(200 * time.Millisecond):
+	}
+	// The application closes it when it sees fit.
+	temp.Close()
+	waitTabs(t, top, "Services", "log")
+	isFront(t, logTab.IsFront, true)
+	isFront(t, temp.IsFront, false)
 
 	// The console of a source tab asked for its first page by itself and
 	// says, in the words it was given, that it follows.

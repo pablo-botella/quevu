@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ var (
 	procGetMenuString    = user32.NewProc("GetMenuStringW")
 	procGetMenuState     = user32.NewProc("GetMenuState")
 	procGetWindowRect    = user32.NewProc("GetWindowRect")
+	procGetDpiForWindow  = user32.NewProc("GetDpiForWindow")
 	procGetDC            = user32.NewProc("GetDC")
 	procReleaseDC        = user32.NewProc("ReleaseDC")
 	procPrintWindow      = user32.NewProc("PrintWindow")
@@ -55,6 +57,9 @@ const (
 	tcmGetItemCount = 0x1304
 	tcmGetItemW     = 0x133c
 	tcmGetCurSel    = 0x130b
+	tcmGetItemRect  = 0x130a
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
 	tcifText        = 1
 
 	mfByPosition = 0x400
@@ -171,12 +176,60 @@ func tabTitles(top uintptr) (titles []string, front int) {
 			var buf [256]uint16
 			it := tcItem{mask: tcifText, text: &buf[0], cch: int32(len(buf))}
 			procSendMessage.Call(h, tcmGetItemW, i, uintptr(unsafe.Pointer(&it)))
-			titles = append(titles, syscall.UTF16ToString(buf[:]))
+			// A tab with a closing mark ends in the blank room for it.
+			titles = append(titles, strings.TrimRight(syscall.UTF16ToString(buf[:]), "\u00a0"))
 		}
 		sel, _, _ := procSendMessage.Call(h, tcmGetCurSel, 0, 0)
 		return titles, int(int32(sel))
 	}
 	return nil, -1
+}
+
+// pressTab presses and lets go the left button on the tab at a position
+// of the row: on its closing mark, or on its name.
+func pressTab(top uintptr, at int, onMark bool) {
+	for _, h := range descendants(top) {
+		if className(h) != "SysTabControl32" {
+			continue
+		}
+		var rc [4]int32
+		procSendMessage.Call(h, tcmGetItemRect, uintptr(at), uintptr(unsafe.Pointer(&rc[0])))
+		dpi, _, _ := procGetDpiForWindow.Call(top)
+		// The mark is a square of 14 that ends 5 before the end of the tab.
+		x := rc[2] - int32(12*dpi/96)
+		if !onMark {
+			x = rc[0] + int32(10*dpi/96)
+		}
+		where := uintptr(uint16(x)) | uintptr(uint16((rc[1]+rc[3])/2))<<16
+		procPostMessage.Call(h, wmLButtonDown, 1, where)
+		procPostMessage.Call(h, wmLButtonUp, 0, where)
+		return
+	}
+}
+
+// waitFront waits for the tab at a position to be the one in front.
+func waitFront(t *testing.T, top uintptr, want int) {
+	t.Helper()
+	front := -1
+	for i := 0; i < 500; i++ {
+		if _, front = tabTitles(top); front == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the tab in front is %d, want %d", front, want)
+}
+
+// isFront waits for a tab to say whether it is in front as wanted.
+func isFront(t *testing.T, is func() bool, want bool) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if is() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the tab says it is in front: %v, want %v", !want, want)
 }
 
 // waitTabs waits for the row of tabs to read as given.

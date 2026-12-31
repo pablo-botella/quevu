@@ -222,6 +222,7 @@ typedef struct tab {
     GtkWidget *page, *label;
     char      *note;   /* what the host has to say in the status strip    */
     int        unseen; /* output arrived while another tab was in front   */
+    int        closable; /* it carries a mark to ask for it to be closed  */
     int        is_source;
     source     s;
     controls   c;
@@ -241,6 +242,7 @@ typedef struct app {
     size_t     ntabs, tabs_cap;
     uint32_t   front; /* the tab in front, by its identifier; 0: none */
     uint32_t   front_wait; /* asked to the front before its guest was in */
+    uint32_t   front_told; /* the tab the host was last told is in front */
     char      *texts[QV_TEXT_COUNT];
     menu_item *items;
     size_t     nitems, items_cap;
@@ -467,6 +469,11 @@ void qv_gtk_state_changed(uint32_t tab)
 static void show_current(app *a)
 {
     int cur = current(a);
+    /* The host hears of every change of the tab in front, once. */
+    if (a->front != a->front_told) {
+        a->front_told = a->front;
+        qv_emit(QUEVU_EV_TAB_FRONT, a->front, 0, 0, 0);
+    }
     show_guests(a);
     if (cur < 0)
         return;
@@ -891,6 +898,38 @@ static void insert_tab(app *a, tab t)
     a->syncing = 0;
     sync_front(a);
     show_current(a);
+}
+
+/* The closing mark of a tab was pressed: the host is told, and decides. */
+static void on_tab_x(GtkButton *button, gpointer data)
+{
+    (void)data;
+    qv_emit(QUEVU_EV_TAB_CLOSE, GPOINTER_TO_UINT(G(g_object_get_data)((GObject *)button, "qv-tab")), 0, 0, 0);
+}
+
+/*
+ * Gives a tab its closing mark: what the row shows for it becomes its
+ * name and, after it, a small button. A press on the button is not a
+ * press on the tab, so it does not bring the tab to the front.
+ */
+static void make_closable(app *a, size_t i)
+{
+    tab       *t = &a->tabs[i];
+    GtkWidget *box = G(gtk_box_new)(GTK_ORIENTATION_HORIZONTAL, 2);
+    GtkWidget *x = G(gtk_button_new_with_label)("\xc3\x97");
+
+    t->closable = 1;
+    G(gtk_button_set_relief)((GtkButton *)x, GTK_RELIEF_NONE);
+    G(gtk_widget_set_can_focus)(x, FALSE);
+    G(g_object_set_data)((GObject *)x, "qv-tab", GUINT_TO_POINTER(t->id));
+    QV_SIGNAL(x, "clicked", on_tab_x, a);
+    /* The name moves into the box: it must outlive leaving the row. */
+    G(g_object_ref)(t->label);
+    G(gtk_notebook_set_tab_label)((GtkNotebook *)a->notebook, t->page, box);
+    pack(box, t->label, 0);
+    pack(box, x, 0);
+    G(g_object_unref)(t->label);
+    G(gtk_widget_show_all)(box);
 }
 
 static void add_source(app *a, uint32_t id, char *title, int32_t weight)
@@ -1526,6 +1565,10 @@ static int apply(app *a, qv_cmd *c)
         break;
     case QV_CONTROLS_ADD:
         add_controls(a, c->id, take_text(c), c->weight);
+        break;
+    case QV_TAB_CLOSABLE:
+        if ((i = tab_index(a, c->id)) >= 0 && !a->tabs[i].closable)
+            make_closable(a, (size_t)i);
         break;
     case QV_TAB_TITLE:
         if ((i = tab_index(a, c->id)) >= 0) {

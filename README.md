@@ -952,6 +952,13 @@ of the desktop it is on. What it does is the same, but for this:
   would be nowhere to bring it back from.
 - **The icon of the program, `Icon`, is set on Windows only.** Elsewhere
   the window has the one its system gives it.
+- **The closing mark of a tab, `Closable`,** is drawn as each system draws
+  its tabs. On Windows and Linux it is a small button after the name. On
+  macOS the system leaves no place for a button in a tab: the mark is the
+  end of the name, and it is told when the pointer goes down on it, not
+  when it is let go. On Android it is a button of its own after the name,
+  and a tab alone, which otherwise has no row of tabs, has one if it
+  carries the mark.
 - **The range of time of a search** is picked in two date and time
   controls on Windows; on Linux and macOS it is typed in two boxes, as
   `2025-03-14 16:05:00` or the day alone; on Android two buttons open the
@@ -1258,6 +1265,50 @@ start. Of two tabs that weigh the same, the one opened first goes first.
 A tab that says nothing weighs zero, so a negative weight sends a tab
 after all of those. A tab opened later takes its place among the ones
 already there.
+
+The user cannot close a tab: only the application can. A tab opened with
+`Closable` carries a mark on the tab itself, an x after its name, to ask
+for it:
+
+```go
+var tab *qui.ControlTab
+tab = w.OpenControls("Report", qui.Closable(func() {
+	if saved() {
+		tab.Close()
+	}
+}))
+```
+
+Pressing the mark closes nothing and does not bring the tab to the front:
+it runs the function, on a goroutine of its own, and the application
+closes the tab or leaves it. It is said when the tab is opened, for any
+kind of tab, and stays as it was said.
+
+The application can ask which tab is in front, and hear when another
+comes there:
+
+```go
+projects := map[qui.TabID]*project{}
+projects[tab.ID()] = p
+
+var current *project
+save := w.Menu("Project").Add("Save", func() { saveProject(current) })
+w.OnFront(func(front qui.TabID) {
+	current = projects[front] // nil: what is in front is not a project
+	save.SetDisabled(current == nil)
+})
+```
+
+Every tab has an `ID` of its own, a `qui.TabID`, which can be compared
+and used as the key of a map; zero is no tab.
+
+`IsFront` is what the window last said: what the user did before choosing
+an entry of a menu is already counted when the function of that entry
+runs. After `Select` it is true once the window has done it, not at once.
+`OnFront` runs its function, on a goroutine of its own, every time the
+tab in front changes: the user chose another, `Select` brought it, or the
+one in front was closed. It is given the tab that is in front now, or
+zero if none is left.
 
 A source tab shows a `qkernel.Source` in a pseudo-console and asks it for
 everything. Closing the tab only takes it off the window: whatever feeds

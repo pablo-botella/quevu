@@ -56,6 +56,7 @@ func (w *Window) OpenSource(src qkernel.Source, opts ...TabOption) *SourceTab {
 	t.id = uiConsoleAdd(cfg.name, int32(cfg.weight))
 	w.mu.Lock()
 	w.sources[t.id] = t
+	w.closable(t.id, &cfg)
 	w.mu.Unlock()
 
 	w.wg.Add(3)
@@ -80,6 +81,13 @@ func (t *SourceTab) Rename(name string) { uiTabTitle(t.id, name) }
 // Select brings the tab to the front.
 func (t *SourceTab) Select() { uiTabSelect(t.id) }
 
+// ID is what tells this tab from every other of the window.
+func (t *SourceTab) ID() TabID { return TabID(t.id) }
+
+// IsFront reports whether the tab is the one in front, as ControlTab.IsFront
+// says.
+func (t *SourceTab) IsFront() bool { return t.w.isFront(t.id) }
+
 // ShowTime shows, or stops showing, next to each line when it entered the
 // log. The user can change it too, from the menu of the tab.
 func (t *SourceTab) ShowTime(on bool) { uiConsoleTime(t.id, flag(on)) }
@@ -95,6 +103,7 @@ func (t *SourceTab) stop() {
 	t.once.Do(func() {
 		t.w.mu.Lock()
 		delete(t.w.sources, t.id)
+		delete(t.w.closes, t.id)
 		t.w.mu.Unlock()
 		close(t.done)
 		t.feed.Close()
